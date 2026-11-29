@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.34
+
+### Исправления и улучшения
+
+- **Автоматическая синхронизация с апстримным движком `tachyon-core v0.6.9` (`7e7e1be8`)**:
+  - тест dial_timeout перестроил на локальную чёрную дыру.
+  - пороги давления памяти считаем от реального ОЗУ устройства.
+  - fix(tlsspoof): initialize badseq_increment and badack_increment in Linux read_socket_route_meta.
+  - fix(desync,udp): send ICMP Port Unreachable on blocked UDP, add wssize/badseq/badack options, guard PQ tlsrec_first (#77).
+  - починили tuic udp под tproxy, tun на macos и xray fallbackTag с header-custom (#73, #74, #75).
+
 ## 0.2.33
 
 ### Исправления и улучшения
