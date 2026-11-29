@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.33
+
+### Исправления и улучшения
+
+- **Автоматическая синхронизация с апстримным движком `tachyon-core v0.6.9` (`75ed2587`)**:
+  - fix(tlsspoof): initialize badseq_increment and badack_increment in Linux read_socket_route_meta.
+  - fix(desync,udp): send ICMP Port Unreachable on blocked UDP, add wssize/badseq/badack options, guard PQ tlsrec_first (#77).
+  - починили tuic udp под tproxy, tun на macos и xray fallbackTag с header-custom (#73, #74, #75).
+  - дофлашили буфер vmess при ожидании чтения и заменили сброс xhttp на backpressure.
+  - починили разыменование TrackedStream в ветках lock-free релея для mieru, anytls и vmess.
+
 ## 0.2.32
 
 ### Исправления и улучшения
