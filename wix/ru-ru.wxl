@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<WixLocalization Culture="ru-RU" Codepage="1251" xmlns="http://wixtoolset.org/schemas/v4/wxl">
+  <String Id="DowngradeError" Value="На этом компьютере уже установлена более новая версия Tachyon Desync." />
+  <String Id="AppDescription" Value="Клиент адаптивной пакетной десинхронизации и локального прокси Tachyon Desync" />
+  <String Id="LaunchAfterInstall" Value="Запустить Tachyon Desync после завершения установки" />
+  <String Id="FeatureMainTitle" Value="Tachyon Desync" />
+  <String Id="FeatureMainDescription" Value="Основной клиент пакетной десинхронизации, локальный прокси SOCKS5/HTTP и драйвер Wintun." />
+  <String Id="WixSchedFirewallExceptionsInstall" Value="Настройка исключений брандмауэра Windows" />
+  <String Id="WixSchedFirewallExceptionsUninstall" Value="Подготовка удаления исключений брандмауэра Windows" />
+  <String Id="WixRollbackFirewallExceptionsInstall" Value="Откат изменений брандмауэра Windows" />
+  <String Id="WixExecFirewallExceptionsInstall" Value="Добавление исключений брандмауэра Windows" />
+  <String Id="WixRollbackFirewallExceptionsUninstall" Value="Восстановление правил брандмауэра Windows" />
+  <String Id="WixExecFirewallExceptionsUninstall" Value="Удаление исключений брандмауэра Windows" />
+  <String Id="msierrFirewallCannotConnect" Value="Не удалось подключиться к брандмауэру Windows ([2] [3] [4] [5])." />
+</WixLocalization>

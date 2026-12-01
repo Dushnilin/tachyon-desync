@@ -1,0 +1,17 @@
+<Project Sdk="WixToolset.Sdk/5.0.2">
+  <PropertyGroup>
+    <InstallerPlatform>x64</InstallerPlatform>
+    <OutputName>TachyonDesync</OutputName>
+    <Cultures>ru-RU</Cultures>
+    <ProductVersion Condition="'$(ProductVersion)' == ''">0.2.28</ProductVersion>
+    <BinaryPath Condition="'$(BinaryPath)' == ''">$(MSBuildThisFileDirectory)..\target\x86_64-pc-windows-msvc\release\tachyon-desync.exe</BinaryPath>
+    <IconPath Condition="'$(IconPath)' == ''">$(MSBuildThisFileDirectory)..\src\app.ico</IconPath>
+    <DefineConstants>ProductVersion=$(ProductVersion);BinaryPath=$(BinaryPath);IconPath=$(IconPath)</DefineConstants>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="WixToolset.UI.wixext" Version="5.0.2" />
+    <PackageReference Include="WixToolset.Util.wixext" Version="5.0.2" />
+    <PackageReference Include="WixToolset.Firewall.wixext" Version="5.0.2" />
+  </ItemGroup>
+</Project>

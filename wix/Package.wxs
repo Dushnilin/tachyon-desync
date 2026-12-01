@@ -1,0 +1,148 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui"
+     xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util"
+     xmlns:fw="http://wixtoolset.org/schemas/v4/wxs/firewall">
+
+  <Package Name="Tachyon Desync"
+           Manufacturer="Tachyon"
+           Version="$(var.ProductVersion)"
+           UpgradeCode="{6C2E8A14-9B51-4D72-A839-5E10C7D4F201}"
+           Scope="perMachine"
+           Language="1049"
+           Codepage="1251">
+
+    <MajorUpgrade DowngradeErrorMessage="!(loc.DowngradeError)" Schedule="afterInstallInitialize" />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <Icon Id="TachyonDesyncIcon.ico" SourceFile="$(var.IconPath)" />
+    <Property Id="ARPPRODUCTICON" Value="TachyonDesyncIcon.ico" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/Dushnilin/tachyon-desync" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/Dushnilin/tachyon-desync/issues" />
+    <Property Id="ARPNOREPAIR" Value="yes" />
+
+    <Property Id="INSTALLDESKTOPSHORTCUT" Value="1" Secure="yes" />
+    <Property Id="INSTALLAUTOSTART" Secure="yes" />
+    <Property Id="WIXUI_INSTALLDIR" Value="INSTALLFOLDER" />
+    <Property Id="INSTALLFOLDER" Secure="yes">
+      <RegistrySearch Id="RememberInstallFolder"
+                      Root="HKLM"
+                      Key="Software\TachyonDesync"
+                      Name="InstallDir"
+                      Type="raw" />
+    </Property>
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="!(loc.LaunchAfterInstall)" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOX" Value="1" />
+    <Property Id="WixShellExecTarget" Value="[#TachyonDesyncExe]" />
+
+    <util:CloseApplication Id="CloseTachyonDesyncExe"
+                           Target="tachyon-desync.exe"
+                           CloseMessage="yes"
+                           ElevatedCloseMessage="yes"
+                           TerminateProcess="1"
+                           Timeout="5"
+                           RebootPrompt="no" />
+
+    <CustomAction Id="LaunchApplication"
+                  DllEntry="WixShellExec"
+                  Impersonate="yes"
+                  BinaryRef="Wix4UtilCA_X64" />
+
+    <Feature Id="MainFeature"
+             Title="!(loc.FeatureMainTitle)"
+             Description="!(loc.FeatureMainDescription)"
+             Level="1">
+      <ComponentRef Id="MainExecutable" />
+      <ComponentRef Id="StartMenuShortcut" />
+      <ComponentRef Id="DesktopShortcut" />
+      <ComponentRef Id="AutostartRegistry" />
+    </Feature>
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="Tachyon Desync">
+        <Component Id="MainExecutable" Guid="{7D3A9F25-1C62-4E83-B940-6F21D8E5A302}">
+          <File Id="TachyonDesyncExe"
+                Name="tachyon-desync.exe"
+                Source="$(var.BinaryPath)"
+                KeyPath="yes" />
+
+          <fw:FirewallException Id="TachyonDesyncFirewallTcp"
+                                Name="Tachyon Desync (TCP)"
+                                Program="[#TachyonDesyncExe]"
+                                Protocol="tcp"
+                                Scope="localSubnet"
+                                Profile="private"
+                                IgnoreFailure="yes" />
+          <fw:FirewallException Id="TachyonDesyncFirewallUdp"
+                                Name="Tachyon Desync (UDP)"
+                                Program="[#TachyonDesyncExe]"
+                                Protocol="udp"
+                                Scope="localSubnet"
+                                Profile="private"
+                                IgnoreFailure="yes" />
+
+          <RegistryKey Root="HKLM" Key="Software\TachyonDesync">
+            <RegistryValue Name="InstallDir" Type="string" Value="[INSTALLFOLDER]" />
+          </RegistryKey>
+        </Component>
+      </Directory>
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="AppMenuFolder" Name="Tachyon Desync">
+        <Component Id="StartMenuShortcut" Guid="{8E4B0A36-2D73-4F94-C051-7A32E9F6B403}">
+          <Shortcut Id="StartMenuTachyonDesyncShortcut"
+                    Name="Tachyon Desync"
+                    Description="!(loc.AppDescription)"
+                    Target="[INSTALLFOLDER]tachyon-desync.exe"
+                    WorkingDirectory="INSTALLFOLDER"
+                    Icon="TachyonDesyncIcon.ico" />
+          <RemoveFolder Id="RemoveAppMenuFolder" On="uninstall" />
+          <RegistryValue Root="HKCU"
+                         Key="Software\TachyonDesync\Installer"
+                         Name="StartMenuShortcut"
+                         Type="integer"
+                         Value="1"
+                         KeyPath="yes" />
+        </Component>
+      </Directory>
+    </StandardDirectory>
+
+    <StandardDirectory Id="DesktopFolder">
+      <Component Id="DesktopShortcut"
+                 Guid="{9F5C1B47-3E84-40A5-D162-8B43FA07C504}"
+                 Condition="INSTALLDESKTOPSHORTCUT = 1">
+        <Shortcut Id="DesktopTachyonDesyncShortcut"
+                  Name="Tachyon Desync"
+                  Description="!(loc.AppDescription)"
+                  Target="[INSTALLFOLDER]tachyon-desync.exe"
+                  WorkingDirectory="INSTALLFOLDER"
+                  Icon="TachyonDesyncIcon.ico" />
+        <RegistryValue Root="HKCU"
+                       Key="Software\TachyonDesync\Installer"
+                       Name="DesktopShortcut"
+                       Type="integer"
+                       Value="1"
+                       KeyPath="yes" />
+      </Component>
+    </StandardDirectory>
+
+    <Component Id="AutostartRegistry"
+               Directory="INSTALLFOLDER"
+               Guid="{A06D2C58-4F95-41B6-E273-9C540B18D605}"
+               Condition="INSTALLAUTOSTART = 1">
+      <RegistryValue Root="HKCU"
+                     Key="Software\Microsoft\Windows\CurrentVersion\Run"
+                     Name="TachyonDesync"
+                     Type="string"
+                     Value="&quot;[INSTALLFOLDER]tachyon-desync.exe&quot; --minimized"
+                     KeyPath="yes" />
+    </Component>
+
+    <UI>
+      <ui:WixUI Id="WixUI_InstallDir" />
+      <Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="LaunchApplication"
+               Condition="WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 and NOT Installed" Order="1" />
+    </UI>
+  </Package>
+</Wix>

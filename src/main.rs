@@ -1,7 +1,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 pub mod upstream_compat;
-pub use upstream_compat::{cache_file, core_tls, dns, hardware, inbound, logging, outbound, util};
+pub use upstream_compat::{
+    cache_file, core_tls, dns, hardware, inbound, logging, outbound, tls_client, util,
+};
 
 pub mod apps;
 pub mod desync;
@@ -12,6 +14,7 @@ pub mod lists;
 pub mod proxy;
 pub mod runtime;
 pub mod tray;
+pub mod trs;
 pub mod tun;
 pub mod updater;
 
@@ -193,6 +196,8 @@ enum CliCommand {
     Run {
         mode: Option<CaptureMode>,
         port: Option<u16>,
+        allow_lan: bool,
+        parent_pid: Option<u32>,
         config_dir: Option<PathBuf>,
         no_autostart: bool,
     },
@@ -340,22 +345,37 @@ fn parse_cli_args(args: &[&str]) -> Result<CliCommand, String> {
         return Ok(CliCommand::Help);
     }
 
-    if args[0] == "run" || args.iter().any(|a| matches!(*a, "--headless" | "--cli")) {
+    if args[0] == "run"
+        || args
+            .iter()
+            .any(|a| matches!(*a, "--headless" | "--cli" | "--run-core"))
+    {
         let mut mode = None;
         let mut port = None;
+        let mut allow_lan = false;
+        let mut parent_pid = None;
         let mut config_dir = None;
         let mut no_autostart = false;
         let mut i = 0usize;
         while i < args.len() {
             let arg = args[i];
-            if matches!(arg, "run" | "--headless" | "--cli") {
-                // Маркер консольного режима
+            if matches!(arg, "run" | "--headless" | "--cli" | "--run-core") {
+                // Маркер консольного режима / helper-процесса ядра
             } else if arg == "--mode" || arg.starts_with("--mode=") {
                 let val = parse_flag_value(args, &mut i, "--mode")?;
                 mode = Some(parse_capture_mode(val)?);
             } else if arg == "--port" || arg.starts_with("--port=") {
                 let val = parse_flag_value(args, &mut i, "--port")?;
                 port = Some(parse_port_value(val)?);
+            } else if arg == "--allow-lan" {
+                allow_lan = true;
+            } else if arg == "--parent-pid" || arg.starts_with("--parent-pid=") {
+                let val = parse_flag_value(args, &mut i, "--parent-pid")?;
+                let pid: u32 = val
+                    .trim()
+                    .parse()
+                    .map_err(|_| format!("Некорректный --parent-pid: '{val}'"))?;
+                parent_pid = Some(pid);
             } else if arg == "--config" || arg.starts_with("--config=") {
                 let val = parse_flag_value(args, &mut i, "--config")?;
                 config_dir = Some(PathBuf::from(val));
@@ -369,6 +389,8 @@ fn parse_cli_args(args: &[&str]) -> Result<CliCommand, String> {
         return Ok(CliCommand::Run {
             mode,
             port,
+            allow_lan,
+            parent_pid,
             config_dir,
             no_autostart,
         });
@@ -631,9 +653,11 @@ tachyon-desync {} — автономный клиент адаптивной д�
   --no-autostart               Не запускать захват трафика автоматически при старте
 
 Команды:
-  run | --headless | --cli     Консольный режим без GUI
+  run | --headless | --cli | --run-core  Консольный режим / helper без GUI
     --mode <tun|system-proxy|local-proxy>  Переопределить режим перехвата
     --port <1..65535>                      Переопределить порт локального прокси
+    --allow-lan                            Слушать на 0.0.0.0 вместо 127.0.0.1
+    --parent-pid <pid>                     Завершиться при выходе родительского процесса
     --config <dir>                         Каталог конфигурации (по умолчанию системный)
     --no-autostart                         Не запускать перехват автоматически
   probe <domain>               Подобрать и проверить адаптивные рецепты для домена
@@ -894,6 +918,42 @@ fn print_control_response(
     Ok(())
 }
 
+fn is_process_alive(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::Threading::{
+            GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+        };
+        const STILL_ACTIVE: u32 = 259;
+        unsafe {
+            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if handle.is_null() {
+                return false;
+            }
+            let mut exit_code: u32 = 0;
+            let ok = GetExitCodeProcess(handle, &mut exit_code);
+            let _ = CloseHandle(handle);
+            ok != 0 && exit_code == STILL_ACTIVE
+        }
+    }
+    #[cfg(unix)]
+    {
+        let rc = unsafe { libc::kill(pid as libc::pid_t, 0) };
+        if rc == 0 {
+            return true;
+        }
+        std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    }
+    #[cfg(not(any(target_os = "windows", unix)))]
+    {
+        true
+    }
+}
+
 fn run_cli_command(cmd: CliCommand) -> anyhow::Result<()> {
     match cmd {
         CliCommand::Help => {
@@ -944,6 +1004,8 @@ fn run_cli_command(cmd: CliCommand) -> anyhow::Result<()> {
         CliCommand::Run {
             mode,
             port,
+            allow_lan,
+            parent_pid,
             config_dir,
             no_autostart,
         } => {
@@ -961,7 +1023,8 @@ fn run_cli_command(cmd: CliCommand) -> anyhow::Result<()> {
                 if let Err(e) = rt.start_control_server().await {
                     eprintln!("Предупреждение: не удалось запустить control-IPC: {e}");
                 }
-                rt.apply_cli_overrides(mode, port).await;
+                rt.apply_cli_overrides_ext(mode, port, allow_lan.then_some(true))
+                    .await;
                 if !no_autostart && let Err(e) = rt.start().await {
                     eprintln!("Ошибка запуска перехвата: {e}");
                 }
@@ -970,7 +1033,22 @@ fn run_cli_command(cmd: CliCommand) -> anyhow::Result<()> {
                     "Tachyon Desync запущен в консольном режиме (режим: {}, порт: {}, Ctrl+C для остановки)",
                     snap.active_mode, snap.config.listen_port
                 );
-                let _ = tokio::signal::ctrl_c().await;
+                if let Some(ppid) = parent_pid {
+                    let ctrl = tokio::signal::ctrl_c();
+                    tokio::pin!(ctrl);
+                    loop {
+                        tokio::select! {
+                            _ = &mut ctrl => break,
+                            _ = tokio::time::sleep(std::time::Duration::from_millis(1500)) => {
+                                if !is_process_alive(ppid) {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    let _ = tokio::signal::ctrl_c().await;
+                }
                 rt.stop().await;
             });
             Ok(())
@@ -1406,6 +1484,8 @@ mod tests {
             Ok(CliCommand::Run {
                 mode: Some(CaptureMode::SystemProxy),
                 port: Some(7899),
+                allow_lan: false,
+                parent_pid: None,
                 config_dir: None,
                 no_autostart: false,
             })
@@ -1422,8 +1502,28 @@ mod tests {
             Ok(CliCommand::Run {
                 mode: Some(CaptureMode::Tun),
                 port: Some(7880),
+                allow_lan: false,
+                parent_pid: None,
                 config_dir: Some(PathBuf::from("/tmp/td")),
                 no_autostart: true,
+            })
+        );
+        assert_eq!(
+            parse_cli_args(&[
+                "--run-core",
+                "--parent-pid",
+                "4242",
+                "--allow-lan",
+                "--port",
+                "8081"
+            ]),
+            Ok(CliCommand::Run {
+                mode: None,
+                port: Some(8081),
+                allow_lan: true,
+                parent_pid: Some(4242),
+                config_dir: None,
+                no_autostart: false,
             })
         );
     }

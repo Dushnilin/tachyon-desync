@@ -372,6 +372,7 @@ pub struct TachyonGuiApp {
     about_modal_open: bool,
     start_minimized_done: bool,
     start_minimized: bool,
+    listen_port_draft: u16,
     update_state: Arc<Mutex<GuiUpdateState>>,
     diag_in_progress: Arc<Mutex<bool>>,
     diag_pending_text: Arc<Mutex<Option<String>>>,
@@ -398,16 +399,71 @@ impl TachyonGuiApp {
             let in_flight_bg = snapshot_in_flight.clone();
             let egui_ctx_bg = egui_ctx.clone();
             tokio_handle.spawn(async move {
+                fn external_helper_pid(data_dir: &std::path::Path) -> Option<u32> {
+                    let raw = std::fs::read_to_string(data_dir.join(".control.json")).ok()?;
+                    let val: serde_json::Value = serde_json::from_str(&raw).ok()?;
+                    let pid = val.get("pid").and_then(|v| v.as_u64())? as u32;
+                    if pid == 0 || pid == std::process::id() {
+                        return None;
+                    }
+                    Some(pid)
+                }
+
+                async fn try_helper_ipc(
+                    data_dir: &std::path::Path,
+                    action: &str,
+                    payload: serde_json::Value,
+                ) -> Option<UiSnapshot> {
+                    external_helper_pid(data_dir)?;
+                    let dir = data_dir.to_path_buf();
+                    let act = action.to_string();
+                    let val = tokio::task::spawn_blocking(move || {
+                        crate::runtime::try_send_control_command(&dir, &act, payload)
+                    })
+                    .await
+                    .ok()?
+                    .ok()?;
+                    if let Ok(snap) = serde_json::from_value::<UiSnapshot>(val) {
+                        return Some(snap);
+                    }
+                    let dir_state = data_dir.to_path_buf();
+                    let state_val = tokio::task::spawn_blocking(move || {
+                        crate::runtime::try_send_control_command(
+                            &dir_state,
+                            "get_state",
+                            serde_json::json!({}),
+                        )
+                    })
+                    .await
+                    .ok()?
+                    .ok()?;
+                    serde_json::from_value::<UiSnapshot>(state_val).ok()
+                }
+
                 let mut snap_seq: u64 = 0;
                 while let Some(cmd) = ipc_rx.recv().await {
-                    let is_action = match cmd {
+                    let data_dir = rt_bg.data_dir();
+                    let (is_action, helper_snap) = match cmd {
                         GuiCommand::Action(action, payload) => {
-                            let _ = rt_bg.handle_ipc_action(&action, payload).await;
-                            true
+                            if let Some(snap) =
+                                try_helper_ipc(data_dir, &action, payload.clone()).await
+                            {
+                                (true, Some(snap))
+                            } else {
+                                let _ = rt_bg.handle_ipc_action(&action, payload).await;
+                                (true, None)
+                            }
                         }
-                        GuiCommand::RefreshSnapshot => false,
+                        GuiCommand::RefreshSnapshot => {
+                            let snap =
+                                try_helper_ipc(data_dir, "get_state", serde_json::json!({})).await;
+                            (false, snap)
+                        }
                     };
-                    let snap = rt_bg.snapshot().await;
+                    let snap = match helper_snap {
+                        Some(s) => s,
+                        None => rt_bg.snapshot().await,
+                    };
                     snap_seq = snap_seq.wrapping_add(1);
                     if is_action {
                         force_sync_bg.store(true, Ordering::Release);
@@ -452,9 +508,11 @@ impl TachyonGuiApp {
         } else {
             None
         };
+        let initial_channel = initial_snap.config.update_channel.clone();
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(2500));
-            if let Ok(res) = crate::updater::check_for_updates(initial_proxy_port)
+            if let Ok(res) =
+                crate::updater::check_for_updates_with_channel(initial_proxy_port, &initial_channel)
                 && res.update_available
                 && let Ok(mut guard) = update_state_bg.lock()
             {
@@ -462,6 +520,7 @@ impl TachyonGuiApp {
             }
         });
 
+        let listen_port_draft = initial_snap.config.listen_port;
         Self {
             rt,
             tokio_handle,
@@ -544,6 +603,7 @@ impl TachyonGuiApp {
             about_modal_open: false,
             start_minimized_done: false,
             start_minimized,
+            listen_port_draft,
             update_state,
             diag_in_progress: Arc::new(Mutex::new(false)),
             diag_pending_text: Arc::new(Mutex::new(None)),
@@ -600,8 +660,9 @@ impl TachyonGuiApp {
         } else {
             None
         };
+        let channel = self.snap.config.update_channel.clone();
         std::thread::spawn(move || {
-            let next = match crate::updater::check_for_updates(proxy_port) {
+            let next = match crate::updater::check_for_updates_with_channel(proxy_port, &channel) {
                 Ok(res) if res.update_available => GuiUpdateState::Available(res),
                 Ok(res) => GuiUpdateState::UpToDate(res.latest_version),
                 Err(e) => GuiUpdateState::Error(e),
@@ -1186,7 +1247,12 @@ impl TachyonGuiApp {
                 };
                 if close_resp.on_hover_text(close_tip).clicked() {
                     if self.snap.config.minimize_to_tray {
-                        crate::tray::hide_main_window_to_tray();
+                        if crate::tray::has_native_tray() {
+                            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                            crate::tray::hide_main_window_to_tray();
+                        } else {
+                            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                        }
                     } else {
                         crate::tray::request_app_exit();
                         self.tokio_handle.block_on(self.rt.stop());
@@ -1586,6 +1652,52 @@ impl TachyonGuiApp {
                             self.tokio_handle.block_on(self.rt.stop());
                             std::process::exit(0);
                         }
+
+                        let bg_core_lbl = if is_en { "Bg Core" } else { "Фон-ядро" };
+                        let bg_core_tip = if is_en {
+                            "Launch elevated L3 TUN background core helper without closing this window"
+                        } else {
+                            "Запустить привилегированное фоновое L3 TUN ядро без закрытия текущего окна"
+                        };
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new(bg_core_lbl)
+                                        .strong()
+                                        .size(10.0)
+                                        .color(TEXT_PRIMARY),
+                                )
+                                .fill(BG_ELEVATED),
+                            )
+                            .on_hover_text(bg_core_tip)
+                            .clicked()
+                        {
+                            if crate::tray::spawn_privileged_core_helper(
+                                self.rt.data_dir(),
+                                "tun",
+                            ) {
+                                self.push_toast(
+                                    ToastKind::Info,
+                                    if is_en { "Background Core" } else { "Фон-ядро" },
+                                    if is_en {
+                                        "Elevated core helper launch requested; waiting for IPC"
+                                    } else {
+                                        "Запрос запуска привилегированного ядра отправлен; ожидание IPC"
+                                    },
+                                );
+                                self.dispatch_ipc("get_state", serde_json::json!({}));
+                            } else {
+                                self.push_toast(
+                                    ToastKind::Error,
+                                    if is_en { "Background Core" } else { "Фон-ядро" },
+                                    if is_en {
+                                        "Failed to launch elevated background core helper"
+                                    } else {
+                                        "Не удалось запустить привилегированное фоновое ядро"
+                                    },
+                                );
+                            }
+                        }
                     }
 
                     let mut min_tray = self.snap.config.minimize_to_tray;
@@ -1618,6 +1730,44 @@ impl TachyonGuiApp {
                     {
                         crate::tray::set_autostart_enabled(auto_on);
                         self.autostart_enabled = crate::tray::is_autostart_enabled();
+                    }
+
+                    let mut allow_lan = self.snap.config.allow_lan;
+                    let lan_lbl = "LAN";
+                    let lan_tip = if is_en {
+                        "Bind local SOCKS5/HTTP proxy on 0.0.0.0 for LAN devices"
+                    } else {
+                        "Разрешить подключения из локальной сети (0.0.0.0 вместо 127.0.0.1)"
+                    };
+                    if Self::gpui_switch(ui, &mut allow_lan, lan_lbl)
+                        .on_hover_text(lan_tip)
+                        .changed()
+                    {
+                        self.dispatch_ipc(
+                            "set_allow_lan",
+                            serde_json::json!({ "allow_lan": allow_lan }),
+                        );
+                    }
+
+                    ui.add(
+                        egui::DragValue::new(&mut self.listen_port_draft)
+                            .range(1024..=65535)
+                            .prefix(":"),
+                    )
+                    .on_hover_text(if is_en {
+                        "Local proxy port (1024..65535)"
+                    } else {
+                        "Порт локального прокси (1024..65535)"
+                    });
+                    if self.listen_port_draft != self.snap.config.listen_port
+                        && ui
+                            .small_button(if is_en { "Set" } else { "Ок" })
+                            .clicked()
+                    {
+                        self.dispatch_ipc(
+                            "set_listen_port",
+                            serde_json::json!({ "listen_port": self.listen_port_draft }),
+                        );
                     }
 
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
@@ -1826,6 +1976,36 @@ impl TachyonGuiApp {
                     "set_default_strategy",
                     serde_json::json!({ "strategy": code }),
                 );
+            }
+
+            let top_avail_update = self.update_state.lock().ok().and_then(|g| match &*g {
+                GuiUpdateState::Available(info) => Some(info.clone()),
+                _ => None,
+            });
+            if let Some(upd_info) = top_avail_update {
+                ui.add_space(4.0);
+                Self::card_frame(true).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        let msg = if is_en {
+                            format!(
+                                "Update available: v{} ({})",
+                                upd_info.latest_version, self.snap.config.update_channel
+                            )
+                        } else {
+                            format!(
+                                "Доступно обновление: v{} ({})",
+                                upd_info.latest_version, self.snap.config.update_channel
+                            )
+                        };
+                        ui.label(RichText::new(msg).strong().size(10.0).color(ACCENT));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let btn_lbl = if is_en { "Install" } else { "Установить" };
+                            if ui.add(Self::primary_button(btn_lbl)).clicked() {
+                                self.trigger_update_install(upd_info);
+                            }
+                        });
+                    });
+                });
             }
 
             ui.add_space(4.0);
@@ -8518,6 +8698,31 @@ impl TachyonGuiApp {
                 });
 
                 ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(if is_en { "Channel:" } else { "Канал:" })
+                            .size(10.0)
+                            .color(TEXT_SECONDARY),
+                    );
+                    let cur_ch = self.snap.config.update_channel.clone();
+                    for (ch_id, ch_lbl) in [("auto", "auto"), ("stable", "stable"), ("beta", "beta (+rc)")]
+                    {
+                        if ui
+                            .selectable_label(cur_ch == ch_id, RichText::new(ch_lbl).size(10.0))
+                            .clicked()
+                            && cur_ch != ch_id
+                        {
+                            self.dispatch_ipc(
+                                "set_update_channel",
+                                serde_json::json!({ "update_channel": ch_id }),
+                            );
+                            self.snap.config.update_channel = ch_id.to_string();
+                            self.trigger_update_check();
+                        }
+                    }
+                });
+
+                ui.add_space(4.0);
                 match upd_snapshot {
                     GuiUpdateState::Idle => {
                         ui.label(
@@ -9888,7 +10093,12 @@ impl eframe::App for TachyonGuiApp {
         if ctx.input(|i| i.viewport().close_requested()) && !crate::tray::is_exit_requested() {
             if self.snap.config.minimize_to_tray {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                crate::tray::hide_main_window_to_tray();
+                if crate::tray::has_native_tray() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                    crate::tray::hide_main_window_to_tray();
+                } else {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                }
             } else {
                 self.tokio_handle.block_on(self.rt.stop());
             }

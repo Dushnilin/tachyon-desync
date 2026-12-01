@@ -7,9 +7,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::num::NonZeroUsize;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// Действие, назначаемое списку доменов/подсетей.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -179,6 +179,28 @@ pub struct CompiledListRule {
     pub keywords: Vec<String>,
     pub subnets: Vec<(IpAddr, u8)>,
     pub udp_subnets: Vec<(IpAddr, u8)>,
+    pub explicit_trs_sets: Vec<Arc<crate::trs::TrsRuleSet>>,
+    pub builtin_domain_trs_sets: Vec<Arc<crate::trs::TrsRuleSet>>,
+}
+
+fn find_trs_file(name_or_path: &str) -> Option<PathBuf> {
+    let raw = name_or_path.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let direct = Path::new(raw);
+    if direct.is_file() {
+        return Some(direct.to_path_buf());
+    }
+    let clean = raw.trim_end_matches(".trs");
+    let fname = format!("{clean}.trs");
+    let app_lists = crate::trs::default_trs_lists_dir(&crate::runtime::resolve_app_data_dir());
+    let candidates = [
+        app_lists.join(&fname),
+        PathBuf::from(r"..\tachyon-lists\release\tachyon").join(&fname),
+        PathBuf::from(r"tachyon-lists\release\tachyon").join(&fname),
+    ];
+    candidates.into_iter().find(|p| p.is_file())
 }
 
 impl CompiledListRule {
@@ -189,6 +211,16 @@ impl CompiledListRule {
         let mut subnets = Vec::new();
         let mut udp_subnets = Vec::new();
         let mut udp_port_ranges = parse_port_ranges(&profile.udp_ports);
+        let mut explicit_trs_paths: Vec<PathBuf> = Vec::new();
+        let mut builtin_trs_paths: Vec<PathBuf> = Vec::new();
+        let mut seen_trs: HashSet<PathBuf> = HashSet::new();
+        for tid in crate::trs::builtin_trs_names_for_profile(&profile.id) {
+            if let Some(p) = find_trs_file(tid)
+                && seen_trs.insert(p.clone())
+            {
+                builtin_trs_paths.push(p);
+            }
+        }
 
         for raw in &profile.entries {
             let line = raw
@@ -247,6 +279,14 @@ impl CompiledListRule {
                 }
                 continue;
             }
+            if let Some(trs_spec) = line.strip_prefix("trs:") {
+                if let Some(p) = find_trs_file(trs_spec)
+                    && seen_trs.insert(p.clone())
+                {
+                    explicit_trs_paths.push(p);
+                }
+                continue;
+            }
             if let Some((ip_net, prefix)) = parse_cidr_or_ip(&line) {
                 subnets.push((ip_net, prefix));
                 continue;
@@ -261,6 +301,15 @@ impl CompiledListRule {
             }
         }
 
+        let explicit_trs_sets = explicit_trs_paths
+            .iter()
+            .filter_map(|p| crate::trs::load_trs_cached(p))
+            .collect();
+        let builtin_domain_trs_sets = builtin_trs_paths
+            .iter()
+            .filter_map(|p| crate::trs::load_trs_cached(p))
+            .collect();
+
         Self {
             id: profile.id.clone(),
             name: profile.name.clone(),
@@ -274,6 +323,8 @@ impl CompiledListRule {
             keywords,
             subnets,
             udp_subnets,
+            explicit_trs_sets,
+            builtin_domain_trs_sets,
         }
     }
 
@@ -283,7 +334,21 @@ impl CompiledListRule {
                 return true;
             }
         }
+        for trs in &self.explicit_trs_sets {
+            if trs.matches_ip(dst_ip) {
+                return true;
+            }
+        }
         if let Some(h) = host {
+            for trs in self
+                .explicit_trs_sets
+                .iter()
+                .chain(self.builtin_domain_trs_sets.iter())
+            {
+                if trs.matches_domain(h) {
+                    return true;
+                }
+            }
             let trimmed = h.trim().trim_end_matches('.');
             if trimmed.is_empty() {
                 return false;

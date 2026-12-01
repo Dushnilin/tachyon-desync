@@ -51,6 +51,10 @@ fn legacy_schema_version() -> u32 {
     0
 }
 
+fn default_update_channel() -> String {
+    "auto".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppStateConfig {
@@ -58,6 +62,8 @@ pub struct AppStateConfig {
     pub config_schema_version: u32,
     pub language: String,
     pub minimize_to_tray: bool,
+    #[serde(default = "default_update_channel")]
+    pub update_channel: String,
     pub dns_mode: String,
     pub dns: crate::dns_resolver::DnsSettings,
     pub network: crate::upstream_compat::NetworkTuningConfig,
@@ -67,6 +73,8 @@ pub struct AppStateConfig {
     pub dns_overrides: std::collections::BTreeMap<String, String>,
     pub capture_mode: CaptureMode,
     pub listen_port: u16,
+    #[serde(default)]
+    pub allow_lan: bool,
     pub tun_interface_name: String,
     pub default_strategy: ListStrategy,
     pub custom_global_config: DesyncConfig,
@@ -84,6 +92,7 @@ impl Default for AppStateConfig {
             config_schema_version: CURRENT_CONFIG_SCHEMA_VERSION,
             language: "ru".to_string(),
             minimize_to_tray: true,
+            update_channel: default_update_channel(),
             dns_mode: "auto".to_string(),
             dns: crate::dns_resolver::DnsSettings::default(),
             network: crate::upstream_compat::NetworkTuningConfig::default(),
@@ -93,6 +102,7 @@ impl Default for AppStateConfig {
             dns_overrides: std::collections::BTreeMap::new(),
             capture_mode: CaptureMode::SystemProxy,
             listen_port: 7897,
+            allow_lan: false,
             tun_interface_name: "TachyonDesync".to_string(),
             default_strategy: ListStrategy::Auto,
             custom_global_config: DesyncConfig::from_preset(DesyncPreset::Auto),
@@ -688,6 +698,15 @@ impl DesyncRuntime {
 
     /// Переопределить режим перехвата и/или порт в памяти на текущую сессию из аргументов CLI.
     pub async fn apply_cli_overrides(&self, mode: Option<CaptureMode>, port: Option<u16>) {
+        self.apply_cli_overrides_ext(mode, port, None).await;
+    }
+
+    pub async fn apply_cli_overrides_ext(
+        &self,
+        mode: Option<CaptureMode>,
+        port: Option<u16>,
+        allow_lan: Option<bool>,
+    ) {
         let updated_cfg = {
             let mut cfg = self.config.write().await;
             let mut changed = false;
@@ -702,6 +721,12 @@ impl DesyncRuntime {
                 && cfg.listen_port != p
             {
                 cfg.listen_port = p;
+                changed = true;
+            }
+            if let Some(lan) = allow_lan
+                && cfg.allow_lan != lan
+            {
+                cfg.allow_lan = lan;
                 changed = true;
             }
             changed.then(|| cfg.clone())
@@ -772,7 +797,17 @@ impl DesyncRuntime {
         {
             self.track_bg_task(dns_handle);
         }
-        let listen_addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), cfg.listen_port);
+        let bind_ip = if cfg.allow_lan {
+            IpAddr::V4(Ipv4Addr::UNSPECIFIED)
+        } else {
+            IpAddr::V4(Ipv4Addr::LOCALHOST)
+        };
+        let listen_addr = SocketAddr::new(bind_ip, cfg.listen_port);
+        let bind_label = if cfg.allow_lan {
+            "0.0.0.0"
+        } else {
+            "127.0.0.1"
+        };
         let matcher_proxy = self.matcher.clone();
         let counters_proxy = self.counters.clone();
         let log_proxy = self.make_log_callback();
@@ -850,12 +885,12 @@ impl DesyncRuntime {
             }
             CaptureMode::LocalProxy => {
                 *self.active_mode_label.write().await =
-                    format!("Локальный прокси 127.0.0.1:{}", cfg.listen_port);
+                    format!("Локальный прокси {bind_label}:{}", cfg.listen_port);
                 self.push_log(
                     "info",
                     "system",
                     &format!(
-                        "Активен локальный прокси SOCKS5/HTTP на 127.0.0.1:{}",
+                        "Активен локальный прокси SOCKS5/HTTP на {bind_label}:{}",
                         cfg.listen_port
                     ),
                 );
@@ -1412,6 +1447,48 @@ impl DesyncRuntime {
                 }
                 serde_json::to_value(self.snapshot().await).unwrap_or_default()
             }
+            "set_update_channel" => {
+                if let Some(ch) = payload.get("update_channel").and_then(|v| v.as_str()) {
+                    let norm = match ch.trim().to_ascii_lowercase().as_str() {
+                        "stable" => "stable",
+                        "beta" => "beta",
+                        _ => "auto",
+                    };
+                    self.config.write().await.update_channel = norm.to_string();
+                    self.persist_and_recompile().await;
+                }
+                serde_json::to_value(self.snapshot().await).unwrap_or_default()
+            }
+            "set_allow_lan" => {
+                if let Some(allow_lan) = payload.get("allow_lan").and_then(|v| v.as_bool()) {
+                    let was_running = self.running.load(Ordering::Relaxed);
+                    if was_running {
+                        self.stop().await;
+                    }
+                    self.config.write().await.allow_lan = allow_lan;
+                    self.persist_and_recompile().await;
+                    if was_running {
+                        let _ = self.start().await;
+                    }
+                }
+                serde_json::to_value(self.snapshot().await).unwrap_or_default()
+            }
+            "set_listen_port" => {
+                if let Some(p) = payload.get("listen_port").and_then(|v| v.as_u64())
+                    && (1024..=65535).contains(&p)
+                {
+                    let was_running = self.running.load(Ordering::Relaxed);
+                    if was_running {
+                        self.stop().await;
+                    }
+                    self.config.write().await.listen_port = p as u16;
+                    self.persist_and_recompile().await;
+                    if was_running {
+                        let _ = self.start().await;
+                    }
+                }
+                serde_json::to_value(self.snapshot().await).unwrap_or_default()
+            }
             "set_dns_mode" => {
                 if let Some(m) = payload.get("dns_mode").and_then(|v| v.as_str()) {
                     let norm = m.trim().to_ascii_lowercase();
@@ -1850,17 +1927,42 @@ impl DesyncRuntime {
                 serde_json::to_value(self.snapshot().await).unwrap_or_default()
             }
             "sync_tachyon_lists" => {
-                let mut cfg = self.config.write().await;
-                let added = enrich_from_local_tachyon_lists(&mut cfg.lists);
-                drop(cfg);
+                let added = {
+                    let mut cfg = self.config.write().await;
+                    enrich_from_local_tachyon_lists(&mut cfg.lists)
+                };
+                let trs_dir = crate::trs::default_trs_lists_dir(&self.data_dir);
+                let proxy_port = if self.running.load(Ordering::Relaxed) {
+                    Some(self.config.read().await.listen_port)
+                } else {
+                    None
+                };
+                let trs_res = tokio::task::spawn_blocking(move || {
+                    crate::trs::sync_builtin_trs_lists(&trs_dir, proxy_port)
+                })
+                .await
+                .unwrap_or_else(|e| Err(format!("spawn_blocking: {e}")));
                 self.persist_and_recompile().await;
-                self.push_log(
-                    "info",
-                    "lists",
-                    &format!(
-                        "Синхронизация со списками tachyon-lists завершена (+{added} доменов)"
-                    ),
-                );
+                match trs_res {
+                    Ok((trs_cnt, trs_rules)) => {
+                        self.push_log(
+                            "info",
+                            "lists",
+                            &format!(
+                                "Синхронизация tachyon-lists завершена: +{added} доменов, .trs файлов: {trs_cnt} ({trs_rules} правил)"
+                            ),
+                        );
+                    }
+                    Err(err) => {
+                        self.push_log(
+                            "info",
+                            "lists",
+                            &format!(
+                                "Локальная синхронизация: +{added} доменов (онлайн .trs: {err})"
+                            ),
+                        );
+                    }
+                }
                 serde_json::to_value(self.snapshot().await).unwrap_or_default()
             }
             "update_app_filter" => {

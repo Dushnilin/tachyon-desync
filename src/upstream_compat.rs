@@ -142,6 +142,177 @@ pub mod util {
             .as_secs()
             .saturating_add(1)
     }
+
+    #[inline]
+    pub fn spawn_boxed_on(
+        rt: &tokio::runtime::Handle,
+        fut: std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>,
+    ) -> tokio::task::JoinHandle<()> {
+        rt.spawn(fut)
+    }
+
+    #[inline]
+    pub async fn timeout_boxed<T>(
+        dur: std::time::Duration,
+        fut: std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + '_>>,
+    ) -> Result<T, tokio::time::error::Elapsed> {
+        tokio::time::timeout(dur, fut).await
+    }
+
+    #[inline]
+    pub async fn timeout_pinned<T>(
+        dur: std::time::Duration,
+        fut: std::pin::Pin<&mut (dyn std::future::Future<Output = T> + Send)>,
+    ) -> Result<T, tokio::time::error::Elapsed> {
+        tokio::time::timeout(dur, fut).await
+    }
+}
+
+pub mod tls_client {
+    use std::net::SocketAddr;
+    use std::time::{Duration, Instant};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[derive(Debug, Clone)]
+    pub struct ProbeTlsOptions {
+        pub host: String,
+        pub ip: Option<String>,
+        pub port: u16,
+        pub sni: Option<String>,
+        pub fingerprint: Option<String>,
+        pub alpn: Vec<String>,
+        pub min_version: Option<String>,
+        pub max_version: Option<String>,
+        pub timeout_ms: u64,
+        pub http_path: Option<String>,
+    }
+
+    #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+    pub struct ProbeTlsReport {
+        pub ok: bool,
+        pub target: String,
+        pub connect_host: String,
+        pub port: u16,
+        pub sni: String,
+        pub fingerprint: String,
+        pub tcp_ms: u64,
+        pub tls_ms: u64,
+        pub total_ms: u64,
+        pub tls_version: Option<String>,
+        pub alpn: Option<String>,
+        pub http_status: Option<u16>,
+        pub bytes_read: usize,
+        pub error: Option<String>,
+    }
+
+    pub async fn probe_tls_endpoint(opts: &ProbeTlsOptions) -> ProbeTlsReport {
+        let connect_host = opts
+            .ip
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(&opts.host)
+            .to_string();
+        let sni = opts
+            .sni
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(&opts.host)
+            .to_string();
+        let fp = opts.fingerprint.as_deref().unwrap_or("chrome").to_string();
+        let timeout = Duration::from_millis(opts.timeout_ms.clamp(250, 15_000));
+        let started = Instant::now();
+
+        let mut report = ProbeTlsReport {
+            ok: false,
+            target: format!("{}:{}", opts.host, opts.port),
+            connect_host: connect_host.clone(),
+            port: opts.port,
+            sni: sni.clone(),
+            fingerprint: fp,
+            tcp_ms: 0,
+            tls_ms: 0,
+            total_ms: 0,
+            tls_version: None,
+            alpn: None,
+            http_status: None,
+            bytes_read: 0,
+            error: None,
+        };
+
+        let target_addr = if let Ok(ip) = connect_host.parse::<std::net::IpAddr>() {
+            Ok(SocketAddr::new(ip, opts.port))
+        } else {
+            tokio::time::timeout(
+                timeout,
+                tokio::net::lookup_host((connect_host.as_str(), opts.port)),
+            )
+            .await
+            .map_err(|_| "dns timeout".to_string())
+            .and_then(|res| res.map_err(|e| format!("dns: {e}")))
+            .and_then(|mut it| it.next().ok_or_else(|| "no ip".to_string()))
+        };
+
+        let addr = match target_addr {
+            Ok(a) => a,
+            Err(e) => {
+                report.error = Some(format!("tcp connect {e}"));
+                report.total_ms = started.elapsed().as_millis() as u64;
+                return report;
+            }
+        };
+
+        let tcp_started = Instant::now();
+        let mut stream =
+            match tokio::time::timeout(timeout, tokio::net::TcpStream::connect(addr)).await {
+                Ok(Ok(s)) => s,
+                Ok(Err(e)) => {
+                    report.error = Some(format!("tcp connect {e}"));
+                    report.total_ms = started.elapsed().as_millis() as u64;
+                    return report;
+                }
+                Err(_) => {
+                    report.error = Some("tcp connect timeout".to_string());
+                    report.total_ms = started.elapsed().as_millis() as u64;
+                    return report;
+                }
+            };
+        report.tcp_ms = tcp_started.elapsed().as_millis() as u64;
+
+        let tls_started = Instant::now();
+        let (ch, _, _) = crate::outbound::desync::build_tls13_client_hello_with_alpn(&sni, b"h2");
+        if let Err(e) = tokio::time::timeout(timeout, stream.write_all(&ch)).await {
+            report.error = Some(format!("tls write timeout: {e}"));
+            report.total_ms = started.elapsed().as_millis() as u64;
+            return report;
+        }
+        let mut buf = [0u8; 512];
+        match tokio::time::timeout(timeout, stream.read(&mut buf)).await {
+            Ok(Ok(n)) if n >= 5 && buf[0] == 0x16 && buf[1] == 0x03 => {
+                report.bytes_read = n;
+                report.tls_ms = tls_started.elapsed().as_millis() as u64;
+                report.ok = true;
+            }
+            Ok(Ok(n)) => {
+                report.bytes_read = n;
+                report.tls_ms = tls_started.elapsed().as_millis() as u64;
+                report.error = Some(if n == 0 {
+                    "tls eof".to_string()
+                } else {
+                    "tls invalid record".to_string()
+                });
+            }
+            Ok(Err(e)) => {
+                report.tls_ms = tls_started.elapsed().as_millis() as u64;
+                report.error = Some(format!("tls read: {e}"));
+            }
+            Err(_) => {
+                report.tls_ms = tls_started.elapsed().as_millis() as u64;
+                report.error = Some("tls timeout".to_string());
+            }
+        }
+        report.total_ms = started.elapsed().as_millis() as u64;
+        report
+    }
 }
 
 /// Минимальный совместимый модуль `core_config`, ожидаемый апстримным `desync/config.rs`.
@@ -1075,7 +1246,22 @@ pub mod outbound {
         use serde::{Deserialize, Serialize};
         use std::future::Future;
 
+        const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
         const DEFAULT_FALLBACK_DELAY: Duration = Duration::from_millis(300);
+
+        fn parse_duration_val(v: &serde_json::Value) -> Option<Duration> {
+            if let Some(secs) = v.as_u64() {
+                return Some(Duration::from_secs(secs));
+            }
+            let s = v.as_str()?.trim();
+            if let Some(ms) = s.strip_suffix("ms") {
+                return ms.trim().parse::<u64>().ok().map(Duration::from_millis);
+            }
+            if let Some(sec) = s.strip_suffix('s') {
+                return sec.trim().parse::<u64>().ok().map(Duration::from_secs);
+            }
+            s.parse::<u64>().ok().map(Duration::from_secs)
+        }
 
         #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
         pub struct DialOptions {
@@ -1097,10 +1283,20 @@ pub mod outbound {
         }
 
         impl DialOptions {
-            pub fn parse(
-                _obj: &serde_json::Map<String, serde_json::Value>,
-            ) -> Result<Self, String> {
-                Ok(Self::default())
+            pub fn parse(obj: &serde_json::Map<String, serde_json::Value>) -> Result<Self, String> {
+                let mut opts = Self::default();
+                if let Some(v) = obj.get("connect_timeout").filter(|v| !v.is_null()) {
+                    opts.connect_timeout = parse_duration_val(v);
+                }
+                if let Some(v) = obj.get("fallback_delay").filter(|v| !v.is_null()) {
+                    opts.fallback_delay = parse_duration_val(v);
+                }
+                Ok(opts)
+            }
+
+            #[inline]
+            pub fn connect_timeout(&self) -> Duration {
+                self.connect_timeout.unwrap_or(DEFAULT_CONNECT_TIMEOUT)
             }
 
             #[inline]
@@ -1501,6 +1697,24 @@ pub mod outbound {
                     },
                 }
             }
+        }
+
+        pub async fn dial_staggered_race<F, Fut, T>(
+            addrs: &[SocketAddr],
+            prefer_ipv6: bool,
+            fallback_delay: Duration,
+            max_inflight: usize,
+            dial: F,
+        ) -> io::Result<T>
+        where
+            F: Fn(SocketAddr) -> Fut + Clone + Send + Sync + 'static,
+            Fut: Future<Output = io::Result<T>> + Send,
+            T: Send + 'static,
+        {
+            if max_inflight <= 1 || addrs.len() <= 1 {
+                return dial_serial_slice(addrs, dial).await;
+            }
+            dial_fast_fallback(addrs, prefer_ipv6, fallback_delay, dial).await
         }
 
         pub async fn connect_tcp(

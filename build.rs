@@ -98,7 +98,7 @@ fn stage_upstream_desync(manifest_dir: &Path, out_dir: &Path) {
     let out_desync_dir = out_dir.join("upstream_desync");
     let _ = fs::create_dir_all(&out_desync_dir);
 
-    let files = [
+    let mut files = vec![
         ("tlsspoof.rs", "tlsspoof.rs"),
         ("desync/mod.rs", "mod.rs"),
         ("desync/config.rs", "config.rs"),
@@ -107,6 +107,9 @@ fn stage_upstream_desync(manifest_dir: &Path, out_dir: &Path) {
         ("desync/engine.rs", "engine.rs"),
         ("desync/probe.rs", "probe.rs"),
     ];
+    if upstream_dir.join("desync/address_health.rs").exists() {
+        files.push(("desync/address_health.rs", "address_health.rs"));
+    }
 
     for (rel_src, out_name) in files {
         let src_path = upstream_dir.join(rel_src);

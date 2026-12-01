@@ -28,6 +28,11 @@ pub fn take_show_window_request() -> bool {
     SHOW_WINDOW_REQUESTED.swap(false, Ordering::Relaxed)
 }
 
+/// Поддерживается ли нативная иконка системного трея на текущей платформе.
+pub const fn has_native_tray() -> bool {
+    cfg!(any(target_os = "windows", target_os = "linux"))
+}
+
 /// Проверить, включён ли автозапуск Tachyon Desync для текущего пользователя.
 pub fn is_autostart_enabled() -> bool {
     #[cfg(target_os = "windows")]
@@ -204,23 +209,37 @@ pub fn minimize_main_window_to_taskbar() {
 }
 
 #[cfg(target_os = "windows")]
-fn shell_execute_verb(verb: &str, target: &str) -> bool {
+fn shell_execute_verb_with_args(verb: &str, target: &str, params: &str, show_cmd: i32) -> bool {
     use windows_sys::Win32::UI::Shell::ShellExecuteW;
-    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
     let verb_w = win32::to_wide(verb);
     let target_w = win32::to_wide(target);
+    let params_w = win32::to_wide(params);
     let res = unsafe {
         ShellExecuteW(
             core::ptr::null_mut(),
             verb_w.as_ptr(),
             target_w.as_ptr(),
+            if params.is_empty() {
+                core::ptr::null()
+            } else {
+                params_w.as_ptr()
+            },
             core::ptr::null(),
-            core::ptr::null(),
-            SW_SHOWNORMAL,
+            show_cmd,
         )
     };
     (res as isize) > 32
+}
+
+#[cfg(target_os = "windows")]
+fn shell_execute_verb(verb: &str, target: &str) -> bool {
+    shell_execute_verb_with_args(
+        verb,
+        target,
+        "",
+        windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL,
+    )
 }
 
 /// Открыть внешнюю ссылку (например, репозиторий GitHub) в браузере по умолчанию.
@@ -347,7 +366,95 @@ pub fn relaunch_as_admin() -> bool {
     }
 }
 
-/// Запустить фоновый поток иконки в системном трее Windows.
+/// Формирует список CLI-аргументов для фонового привилегированного helper-процесса ядра (`--run-core`).
+pub fn build_privileged_core_helper_args(
+    parent_pid: u32,
+    config_dir: &std::path::Path,
+    mode: &str,
+) -> Vec<String> {
+    let normalized_mode = if mode.trim().is_empty() {
+        "tun"
+    } else {
+        mode.trim()
+    };
+    vec![
+        "--run-core".to_string(),
+        "--parent-pid".to_string(),
+        parent_pid.to_string(),
+        "--config".to_string(),
+        config_dir.to_string_lossy().to_string(),
+        "--mode".to_string(),
+        normalized_mode.to_string(),
+    ]
+}
+
+/// Запустить фоновый привилегированный процесс `--run-core` для управления через `.control.json` IPC без перезапуска GUI.
+pub fn spawn_privileged_core_helper(config_dir: &std::path::Path, mode: &str) -> bool {
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
+    let args = build_privileged_core_helper_args(std::process::id(), config_dir, mode);
+    #[cfg(target_os = "windows")]
+    {
+        let joined = args
+            .iter()
+            .map(|a| {
+                if a.contains(' ') || a.contains('\t') {
+                    format!("\"{}\"", a.replace('"', "\\\""))
+                } else {
+                    a.clone()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        shell_execute_verb_with_args(
+            "runas",
+            &exe.to_string_lossy(),
+            &joined,
+            windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE,
+        )
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if std::process::Command::new("pkexec")
+            .arg(&exe)
+            .args(&args)
+            .spawn()
+            .is_ok()
+        {
+            return true;
+        }
+        std::process::Command::new("sudo")
+            .arg("-n")
+            .arg(&exe)
+            .args(&args)
+            .spawn()
+            .is_ok()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let shell_quote = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
+        let cmd_line = std::iter::once(exe.to_string_lossy().to_string())
+            .chain(args)
+            .map(|a| shell_quote(&a))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let script = format!(
+            "do shell script \"{cmd_line} >/dev/null 2>&1 &\" with administrator privileges"
+        );
+        std::process::Command::new("osascript")
+            .args(["-e", &script])
+            .spawn()
+            .is_ok()
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
+    {
+        let _ = (exe, args);
+        false
+    }
+}
+
+/// Запустить фоновый поток иконки в системном трее ОС (Windows / Linux).
 pub fn spawn_system_tray(rt: Arc<DesyncRuntime>, tokio_handle: tokio::runtime::Handle) {
     #[cfg(target_os = "windows")]
     {
@@ -358,9 +465,154 @@ pub fn spawn_system_tray(rt: Arc<DesyncRuntime>, tokio_handle: tokio::runtime::H
             })
             .ok();
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "linux")]
+    {
+        std::thread::Builder::new()
+            .name("tachyon-tray".to_string())
+            .spawn(move || {
+                linux_tray::run_tray_loop(rt, tokio_handle);
+            })
+            .ok();
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     {
         let _ = (rt, tokio_handle);
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod linux_tray {
+    use super::*;
+    use ksni::blocking::TrayMethods;
+
+    fn build_tray_argb32_icon(running: bool) -> Vec<ksni::Icon> {
+        let size = 32usize;
+        let mut data = Vec::with_capacity(size * size * 4);
+        let (r, g, b) = if running {
+            (34u8, 197u8, 94u8)
+        } else {
+            (100u8, 116u8, 139u8)
+        };
+        let center = (size as f32 - 1.0) * 0.5;
+        for y in 0..size {
+            for x in 0..size {
+                let dx = (x as f32 - center).abs();
+                let dy = (y as f32 - center).abs();
+                if dx + dy <= center * 0.85 {
+                    let is_inner = dx + dy <= center * 0.4;
+                    if is_inner {
+                        data.extend_from_slice(&[255, 255, 255, 255]);
+                    } else {
+                        data.extend_from_slice(&[255, r, g, b]);
+                    }
+                } else {
+                    data.extend_from_slice(&[0, 0, 0, 0]);
+                }
+            }
+        }
+        vec![ksni::Icon {
+            width: size as i32,
+            height: size as i32,
+            data,
+        }]
+    }
+
+    struct DesyncLinuxTray {
+        rt: Arc<DesyncRuntime>,
+        tokio_handle: tokio::runtime::Handle,
+        running: bool,
+    }
+
+    impl ksni::Tray for DesyncLinuxTray {
+        fn id(&self) -> String {
+            "io.tachyon.desync".to_string()
+        }
+
+        fn category(&self) -> ksni::Category {
+            ksni::Category::ApplicationStatus
+        }
+
+        fn title(&self) -> String {
+            if self.running {
+                "Tachyon Desync — Активен".to_string()
+            } else {
+                "Tachyon Desync — Остановлен".to_string()
+            }
+        }
+
+        fn icon_pixmap(&self) -> Vec<ksni::Icon> {
+            build_tray_argb32_icon(self.running)
+        }
+
+        fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
+            use ksni::menu::{MenuItem, StandardItem};
+            let toggle_label = if self.running {
+                "Остановить"
+            } else {
+                "Запустить"
+            };
+            vec![
+                StandardItem {
+                    label: "Открыть Tachyon Desync".to_string(),
+                    activate: Box::new(|_| {
+                        super::restore_main_window_from_tray();
+                    }),
+                    ..Default::default()
+                }
+                .into(),
+                StandardItem {
+                    label: toggle_label.to_string(),
+                    activate: Box::new(|this: &mut Self| {
+                        let rt = this.rt.clone();
+                        this.tokio_handle.block_on(async {
+                            let _ = rt
+                                .handle_ipc_action("toggle_running", serde_json::json!({}))
+                                .await;
+                        });
+                        this.running = this.rt.is_running();
+                    }),
+                    ..Default::default()
+                }
+                .into(),
+                MenuItem::Separator,
+                StandardItem {
+                    label: "Выход".to_string(),
+                    icon_name: "application-exit".to_string(),
+                    activate: Box::new(|this: &mut Self| {
+                        super::request_app_exit();
+                        let rt = this.rt.clone();
+                        this.tokio_handle.block_on(async {
+                            rt.stop().await;
+                        });
+                    }),
+                    ..Default::default()
+                }
+                .into(),
+            ]
+        }
+    }
+
+    pub fn run_tray_loop(rt: Arc<DesyncRuntime>, tokio_handle: tokio::runtime::Handle) {
+        let initial_running = rt.is_running();
+        let tray = DesyncLinuxTray {
+            rt: rt.clone(),
+            tokio_handle,
+            running: initial_running,
+        };
+        let Ok(handle) = tray.spawn() else {
+            return;
+        };
+        loop {
+            if super::is_exit_requested() {
+                handle.shutdown();
+                break;
+            }
+            let now_running = rt.is_running();
+            handle.update(move |state| {
+                state.running = now_running;
+            });
+            std::thread::sleep(std::time::Duration::from_millis(1000));
+        }
     }
 }
 
@@ -867,5 +1119,31 @@ mod win32 {
             let _ = UnregisterHotKey(hwnd, ID_HOTKEY_TOGGLE);
             Shell_NotifyIconW(NIM_DELETE, &nid);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn builds_privileged_core_helper_args() {
+        let args = build_privileged_core_helper_args(
+            4242,
+            std::path::Path::new("/tmp/tachyon-desync"),
+            "tun",
+        );
+        assert_eq!(
+            args,
+            vec![
+                "--run-core",
+                "--parent-pid",
+                "4242",
+                "--config",
+                "/tmp/tachyon-desync",
+                "--mode",
+                "tun",
+            ]
+        );
     }
 }

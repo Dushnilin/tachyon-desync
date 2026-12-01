@@ -8,6 +8,8 @@ use std::process::Command;
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const RELEASES_API_URL: &str =
     "https://api.github.com/repos/Dushnilin/tachyon-desync/releases/latest";
+pub const RELEASES_LIST_API_URL: &str =
+    "https://api.github.com/repos/Dushnilin/tachyon-desync/releases?per_page=15";
 pub const RELEASES_PAGE_URL: &str = "https://github.com/Dushnilin/tachyon-desync/releases/latest";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -28,6 +30,10 @@ pub struct UpdateCheckResult {
 #[derive(Debug, Deserialize)]
 struct GithubReleaseDto {
     tag_name: String,
+    #[serde(default)]
+    prerelease: bool,
+    #[serde(default)]
+    draft: bool,
     #[serde(default)]
     html_url: String,
     #[serde(default)]
@@ -105,11 +111,72 @@ pub fn parse_semver(ver: &str) -> Option<(u32, u32, u32)> {
     Some((major, minor, patch))
 }
 
-pub fn is_newer_version(current: &str, remote: &str) -> bool {
-    match (parse_semver(current), parse_semver(remote)) {
-        (Some(cur), Some(rem)) => rem > cur,
-        _ => false,
+pub fn is_prerelease_version(ver: &str) -> bool {
+    let clean = ver.trim().trim_start_matches(['v', 'V']);
+    let without_build = clean.split('+').next().unwrap_or(clean);
+    without_build.contains('-')
+}
+
+fn split_semver_parts(ver: &str) -> Option<((u32, u32, u32), &str)> {
+    let clean = ver.trim().trim_start_matches(['v', 'V']);
+    let without_build = clean.split('+').next().unwrap_or(clean);
+    let (core_str, pre_str) = match without_build.split_once('-') {
+        Some((c, p)) => (c, p),
+        None => (without_build, ""),
+    };
+    let core = parse_semver(core_str)?;
+    Some((core, pre_str))
+}
+
+pub fn compare_semver(a: &str, b: &str) -> Option<std::cmp::Ordering> {
+    use std::cmp::Ordering;
+
+    let (ca, pa) = split_semver_parts(a)?;
+    let (cb, pb) = split_semver_parts(b)?;
+    match ca.cmp(&cb) {
+        Ordering::Equal => {}
+        ord => return Some(ord),
     }
+    match (pa.is_empty(), pb.is_empty()) {
+        (true, true) => return Some(Ordering::Equal),
+        (true, false) => return Some(Ordering::Greater),
+        (false, true) => return Some(Ordering::Less),
+        (false, false) => {}
+    }
+    let ia: Vec<&str> = pa.split('.').collect();
+    let ib: Vec<&str> = pb.split('.').collect();
+    let len = ia.len().max(ib.len());
+    for i in 0..len {
+        let Some(sa) = ia.get(i) else {
+            return Some(Ordering::Less);
+        };
+        let Some(sb) = ib.get(i) else {
+            return Some(Ordering::Greater);
+        };
+        match (sa.parse::<u64>(), sb.parse::<u64>()) {
+            (Ok(na), Ok(nb)) => {
+                if na != nb {
+                    return Some(na.cmp(&nb));
+                }
+            }
+            (Ok(_), Err(_)) => return Some(Ordering::Less),
+            (Err(_), Ok(_)) => return Some(Ordering::Greater),
+            (Err(_), Err(_)) => {
+                let c = sa.cmp(sb);
+                if c != Ordering::Equal {
+                    return Some(c);
+                }
+            }
+        }
+    }
+    Some(Ordering::Equal)
+}
+
+pub fn is_newer_version(current: &str, remote: &str) -> bool {
+    matches!(
+        compare_semver(remote, current),
+        Some(std::cmp::Ordering::Greater)
+    )
 }
 
 /// Создать подпроцесс без появления консольного окна на Windows (`CREATE_NO_WINDOW`).
@@ -126,7 +193,7 @@ fn hidden_command(program: &str) -> Command {
 }
 
 /// Выполнить HTTP GET (сначала через локальный SOCKS5-прокси десинка, если он активен, затем напрямую).
-fn fetch_url_bytes(
+pub(crate) fn fetch_url_bytes(
     url: &str,
     proxy_port: Option<u16>,
     timeout_secs: u32,
@@ -260,11 +327,60 @@ fn select_platform_asset<'a>(
     assets.iter().find(|a| a.name == want_asset)
 }
 
-/// Проверить наличие новой версии `Tachyon Desync` на GitHub Releases.
-pub fn check_for_updates(proxy_port: Option<u16>) -> Result<UpdateCheckResult, String> {
-    let raw = fetch_url_bytes(RELEASES_API_URL, proxy_port, 15)?;
-    let rel: GithubReleaseDto = serde_json::from_slice(&raw)
-        .map_err(|e| format!("Ошибка разбора ответа GitHub API: {e}"))?;
+fn select_release_for_channel(
+    releases: Vec<GithubReleaseDto>,
+    include_prereleases: bool,
+) -> Option<GithubReleaseDto> {
+    let mut best: Option<(String, GithubReleaseDto)> = None;
+    for rel in releases {
+        if rel.draft {
+            continue;
+        }
+        let ver = rel
+            .tag_name
+            .trim()
+            .trim_start_matches(['v', 'V'])
+            .to_string();
+        if ver.is_empty() || ver.eq_ignore_ascii_case("latest") {
+            continue;
+        }
+        let is_pre = rel.prerelease || is_prerelease_version(&ver);
+        if !include_prereleases && is_pre {
+            continue;
+        }
+        let replace = match &best {
+            None => true,
+            Some((best_ver, _)) => {
+                compare_semver(&ver, best_ver) == Some(std::cmp::Ordering::Greater)
+            }
+        };
+        if replace {
+            best = Some((ver, rel));
+        }
+    }
+    best.map(|(_, rel)| rel)
+}
+
+/// Проверить наличие новой версии `Tachyon Desync` на GitHub Releases с учётом канала (`auto`/`stable`/`beta`).
+pub fn check_for_updates_with_channel(
+    proxy_port: Option<u16>,
+    channel: &str,
+) -> Result<UpdateCheckResult, String> {
+    let ch = channel.trim().to_ascii_lowercase();
+    let include_prereleases =
+        ch == "beta" || (ch != "stable" && is_prerelease_version(CURRENT_VERSION));
+
+    let rel: GithubReleaseDto = if include_prereleases {
+        let raw = fetch_url_bytes(RELEASES_LIST_API_URL, proxy_port, 15)?;
+        let list: Vec<GithubReleaseDto> = serde_json::from_slice(&raw)
+            .map_err(|e| format!("Ошибка разбора списка релизов GitHub API: {e}"))?;
+        select_release_for_channel(list, true)
+            .ok_or_else(|| "Подходящий релиз не найден в списке GitHub Releases".to_string())?
+    } else {
+        let raw = fetch_url_bytes(RELEASES_API_URL, proxy_port, 15)?;
+        serde_json::from_slice(&raw)
+            .map_err(|e| format!("Ошибка разбора ответа GitHub API: {e}"))?
+    };
 
     let latest_tag = rel.tag_name.trim().to_string();
     let latest_version = latest_tag.trim_start_matches(['v', 'V']).to_string();
@@ -314,6 +430,11 @@ pub fn check_for_updates(proxy_port: Option<u16>) -> Result<UpdateCheckResult, S
         asset_size,
         sha256sums_url,
     })
+}
+
+/// Проверить наличие новой версии `Tachyon Desync` на GitHub Releases (канал `auto`).
+pub fn check_for_updates(proxy_port: Option<u16>) -> Result<UpdateCheckResult, String> {
+    check_for_updates_with_channel(proxy_port, "auto")
 }
 
 /// Извлечь ожидаемый SHA-256 хэш для `asset_name` из содержимого файла `SHA256SUMS`.
@@ -674,6 +795,13 @@ mod tests {
         assert!(is_newer_version("v0.0.4", "v0.1.0"));
         assert!(!is_newer_version("0.0.4", "0.0.4"));
         assert!(!is_newer_version("0.0.5", "0.0.4"));
+
+        // Prerelease SemVer: alpha < beta < rc < stable
+        assert!(is_newer_version("0.2.0-alpha.1", "0.2.0-beta.1"));
+        assert!(is_newer_version("0.2.0-beta.1", "0.2.0-rc.1"));
+        assert!(is_newer_version("0.2.0-rc.1", "0.2.0"));
+        assert!(!is_newer_version("0.2.0", "0.2.0-rc.1"));
+        assert!(is_newer_version("0.2.28", "0.2.29-rc.1"));
 
         let sums = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  tachyon-desync-windows-amd64.exe\n";
         assert_eq!(

@@ -1,6 +1,6 @@
 [package]
 name = "tachyon-desync"
-version = "0.2.45"
+version = "0.2.46"
 edition = "2024"
 description = "Standalone Adaptive Packet Desynchronization Client with Per-List Profiles and Wintun/Proxy Capture"
 license = "LicenseRef-Proprietary"
@@ -52,6 +52,9 @@ tokio = { version = "1", features = [
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+ksni = { version = "0.3", features = ["blocking"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = [
