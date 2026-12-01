@@ -564,12 +564,13 @@ mod linux_tray {
                     label: toggle_label.to_string(),
                     activate: Box::new(|this: &mut Self| {
                         let rt = this.rt.clone();
-                        this.tokio_handle.block_on(async {
+                        let snap = this.tokio_handle.block_on(async {
                             let _ = rt
                                 .handle_ipc_action("toggle_running", serde_json::json!({}))
                                 .await;
+                            rt.snapshot().await
                         });
-                        this.running = this.rt.is_running();
+                        this.running = snap.running;
                     }),
                     ..Default::default()
                 }
@@ -593,10 +594,10 @@ mod linux_tray {
     }
 
     pub fn run_tray_loop(rt: Arc<DesyncRuntime>, tokio_handle: tokio::runtime::Handle) {
-        let initial_running = rt.is_running();
+        let initial_running = tokio_handle.block_on(rt.snapshot()).running;
         let tray = DesyncLinuxTray {
             rt: rt.clone(),
-            tokio_handle,
+            tokio_handle: tokio_handle.clone(),
             running: initial_running,
         };
         let Ok(handle) = tray.spawn() else {
@@ -607,7 +608,7 @@ mod linux_tray {
                 handle.shutdown();
                 break;
             }
-            let now_running = rt.is_running();
+            let now_running = tokio_handle.block_on(rt.snapshot()).running;
             handle.update(move |state| {
                 state.running = now_running;
             });
