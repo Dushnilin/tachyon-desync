@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.53
+
+### Исправления и улучшения
+
+- **Автоматическая синхронизация с апстримным движком `tachyon-core v0.7.0` (`17ac4667`)**:
+  - chore: fix clippy warnings for light/client profiles and add tarball checksums.
+  - перевели atomic i64 в mux на portable_atomic для mips32.
+  - поправили форматирование в wireguard.
+  - убрали предупреждения clippy в тестах mux и edition.
+  - ускорили пакетный путь wireguard и масштабирование очереди tun.
+
 ## 0.2.52
 
 ### Исправления и улучшения
