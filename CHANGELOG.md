@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.65
+
+### Исправления и улучшения
+
+- **Автоматическая синхронизация с апстримным движком `tachyon-core v0.7.4-rc.5` (`3166b882`)**:
+  - fix(tun,tailscale): add legacy kernel suppress_prefixlength fallback and PacketFilters support.
+  - выпуск 0.7.4-rc.3.
+  - поправили видеопотоки, quic-откат и сторожки на десинке.
+  - дотянули quic ech, edns0 keepalive, finalmask, utls и обновили интеропы.
+  - адаптивный desync 3.0 и эскалация на fallback outbound.
+
 ## 0.2.64
 
 ### Исправления и улучшения
