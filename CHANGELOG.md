@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.68
+
+### Исправления и улучшения
+
+- **Автоматическая синхронизация с апстримным движком `tachyon-core v0.7.4` (`2007f99b`)**:
+  - убрали спин в wireguard и udp/tproxy, добавили детали проб и dns-поля в мониторинг.
+  - поправили quic на windows, tproxy direct на linux 6.12, валидацию openvpn/openconnect в yaml v1 и добавили сборки perf к v0.7.4-rc.7.
+  - выпилили неиспользуемые заглушки и довели клиентские фичи ядра.
+  - fix(tun,tailscale): add legacy kernel suppress_prefixlength fallback and PacketFilters support.
+  - выпуск 0.7.4-rc.3.
+
 ## 0.2.67
 
 ### Исправления и улучшения
