@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.71
+
+### Исправления и улучшения
+
+- **Автоматическая синхронизация с апстримным движком `tachyon-core v0.7.5` (`112b3277`)**:
+  - фикс early_abort и причин проб priority, изоляция quic_dead, api failover/desync и 0.7.5-beta.7.
+  - фикс lan-изоляции на ::ffff:0:0/96, причины проб priority, flight для inbounds и 0.7.5-beta.6.
+  - добавили openvpn tls, мягкий старт с изоляцией сломанных узлов и 0.7.5-beta.4.
+  - допилили kcp, quic, плагины shadowsocks и починили hysteria2 к 0.7.5-beta.3.
+  - поправили hot reload wireguard, память xhttp/h2, приоритетный карантин, live-счётчики и лимит 14 MiB для 0.7.5-beta.2.
+
 ## 0.2.70
 
 ### Исправления и улучшения
