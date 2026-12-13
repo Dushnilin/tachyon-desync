@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.79
+
+### Исправления и улучшения
+
+- **Автоматическая синхронизация с апстримным движком `tachyon-core v0.7.6` (`810e9cbe`)**:
+  - починили штраф и обход нестабильных узлов в least_load и пулах urltest.
+  - убрали подмену dns-резолвера на bootstrap внутри wireguard и masque (#98).
+  - починили сброс "*" и алиас "base" в tailscale PacketFilters (#16).
+  - добили стриминг и десинк для ютуба на tcp и quic.
+  - починили desync detour, изоляцию delay-batch, multi-url в urltest и сохранение ключей tailscale на android.
+
 ## 0.2.78
 
 ### Исправления и улучшения
