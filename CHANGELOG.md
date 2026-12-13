@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.78
+
+### Исправления и улучшения
+
+- **Автоматическая синхронизация с апстримным движком `tachyon-core v0.7.6` (`c94dc963`)**:
+  - починили сброс "*" и алиас "base" в tailscale PacketFilters (#16).
+  - добили стриминг и десинк для ютуба на tcp и quic.
+  - починили desync detour, изоляцию delay-batch, multi-url в urltest и сохранение ключей tailscale на android.
+  - версия 0.7.6-beta.9: починили fullcone nat для входящих udp ответов в режиме tproxy.
+  - чиним зависание старта на keenetic entware из-за notrack.
+
 ## 0.2.77
 
 ### Исправления и улучшения
