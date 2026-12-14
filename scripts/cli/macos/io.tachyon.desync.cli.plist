@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Установка launchd-службы Tachyon Desync CLI:
+  - Для режимов local-proxy / system-proxy (от текущего пользователя):
+      cp io.tachyon.desync.cli.plist ~/Library/LaunchAgents/
+      launchctl load -w ~/Library/LaunchAgents/io.tachyon.desync.cli.plist
+  - Для режима tun (требуются права root; замените аргумент local-proxy на tun):
+      sudo cp io.tachyon.desync.cli.plist /Library/LaunchDaemons/
+      sudo launchctl load -w /Library/LaunchDaemons/io.tachyon.desync.cli.plist
+-->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>io.tachyon.desync.cli</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/usr/local/bin/tachyon-desync-cli</string>
+        <string>run</string>
+        <string>--mode</string>
+        <string>local-proxy</string>
+        <string>--port</string>
+        <string>7897</string>
+        <string>--quiet</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>StandardOutPath</key>
+    <string>/tmp/tachyon-desync-cli.out.log</string>
+    <key>StandardErrorPath</key>
+    <string>/tmp/tachyon-desync-cli.err.log</string>
+</dict>
+</plist>

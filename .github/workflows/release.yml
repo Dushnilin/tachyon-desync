@@ -196,6 +196,15 @@ jobs:
           Copy-Item $cliBin "artifacts\tachyon-desync-cli-windows-amd64.exe"
           Compress-Archive -Path @($bin, $cliBin) -DestinationPath "artifacts\tachyon-desync-windows-amd64.zip" -Force
 
+          $cliStage = "cli_bundle_win"
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $cliStage
+          New-Item -ItemType Directory -Force -Path $cliStage | Out-Null
+          Copy-Item $cliBin (Join-Path $cliStage "tachyon-desync-cli.exe")
+          Copy-Item "scripts\cli\windows\*" $cliStage -Recurse -Force
+          Copy-Item "docs\CLI.md" $cliStage -Force
+          Copy-Item "docs\CLI.en.md" $cliStage -Force
+          Compress-Archive -Path (Join-Path $cliStage "*") -DestinationPath "artifacts\tachyon-desync-cli-windows-amd64.zip" -Force
+
           $rawTag = "${{ needs.prepare.outputs.tag }}".TrimStart('v')
           if ($rawTag -match '^(\d+\.\d+\.\d+)') { $msiVer = $Matches[1] } else { $msiVer = "0.3.0" }
           $icon = (Resolve-Path "src\app.ico").Path
@@ -276,7 +285,16 @@ jobs:
           strip "$cli_bin" || true
 
           tar -czf "artifacts/tachyon-desync-linux-${{ matrix.arch }}.tar.gz" -C "target/${{ matrix.target }}/release" tachyon-desync
-          tar -czf "artifacts/tachyon-desync-cli-linux-${{ matrix.arch }}.tar.gz" -C "target/${{ matrix.target }}/release" tachyon-desync-cli
+
+          rm -rf cli_bundle
+          mkdir -p cli_bundle
+          cp "$cli_bin" cli_bundle/tachyon-desync-cli
+          chmod 0755 cli_bundle/tachyon-desync-cli
+          cp -r scripts/cli/linux/* cli_bundle/
+          cp docs/CLI.md docs/CLI.en.md cli_bundle/
+          find cli_bundle -maxdepth 1 -type f \( -name '*.sh' -o -name '*.service' -o -name 'README.txt' \) -exec sed -i 's/\r$//' {} +
+          find cli_bundle -maxdepth 1 -type f -name '*.sh' -exec chmod 0755 {} +
+          (cd cli_bundle && tar -czf "../artifacts/tachyon-desync-cli-linux-${{ matrix.arch }}.tar.gz" *)
 
           pkg_dir="deb_root"
           mkdir -p "$pkg_dir/DEBIAN" "$pkg_dir/usr/bin" "$pkg_dir/usr/share/applications"
@@ -367,8 +385,29 @@ jobs:
 
           tar -czf "artifacts/tachyon-desync-macos-arm64.tar.gz" -C "target/aarch64-apple-darwin/release" tachyon-desync
           tar -czf "artifacts/tachyon-desync-macos-amd64.tar.gz" -C "target/x86_64-apple-darwin/release" tachyon-desync
-          tar -czf "artifacts/tachyon-desync-cli-macos-arm64.tar.gz" -C "target/aarch64-apple-darwin/release" tachyon-desync-cli
-          tar -czf "artifacts/tachyon-desync-cli-macos-amd64.tar.gz" -C "target/x86_64-apple-darwin/release" tachyon-desync-cli
+
+          for pair in "arm64:aarch64-apple-darwin" "amd64:x86_64-apple-darwin"; do
+            arch="${pair%%:*}"
+            triple="${pair##*:}"
+            stage="cli_bundle_macos_${arch}"
+            rm -rf "$stage"
+            mkdir -p "$stage"
+            cp "target/${triple}/release/tachyon-desync-cli" "${stage}/tachyon-desync-cli"
+            chmod 0755 "${stage}/tachyon-desync-cli"
+            cp -R scripts/cli/macos/* "${stage}/"
+            cp docs/CLI.md docs/CLI.en.md "${stage}/"
+            for f in "${stage}"/*.sh "${stage}"/*.plist "${stage}"/README.txt; do
+              if [ -f "$f" ]; then
+                tr -d '\r' < "$f" > "${f}.tmp" && mv "${f}.tmp" "$f"
+              fi
+            done
+            for f in "${stage}"/*.sh; do
+              if [ -f "$f" ]; then
+                chmod 0755 "$f"
+              fi
+            done
+            (cd "$stage" && tar -czf "../artifacts/tachyon-desync-cli-macos-${arch}.tar.gz" *)
+          done
 
           app_dir="dmg_root/Tachyon Desync.app/Contents"
           mkdir -p "$app_dir/MacOS" "$app_dir/Resources"

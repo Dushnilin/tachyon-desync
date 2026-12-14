@@ -8,7 +8,7 @@
 <img src="assets/readme/hero-board.en.svg" width="100%" alt="Tachyon Desync — Cross-Platform Desktop L3/L4/L7 Adaptive Packet Desynchronizer">
 
 <p>
-  <a href="https://github.com/Dushnilin/tachyon-desync/releases/latest"><img src="https://img.shields.io/badge/release-v0.3.0-38bdf8?style=flat-square&labelColor=0f172a" alt="Release v0.3.0"></a>
+  <a href="https://github.com/Dushnilin/tachyon-desync/releases/latest"><img src="https://img.shields.io/badge/release-v0.3.1-38bdf8?style=flat-square&labelColor=0f172a" alt="Release v0.3.1"></a>
   <img src="https://img.shields.io/badge/Rust-2024_Edition-f97316?style=flat-square&logo=rust&logoColor=white&labelColor=0f172a" alt="Rust 2024">
   <img src="https://img.shields.io/badge/UI-Native_OpenGL_(egui)-38bdf8?style=flat-square&labelColor=0f172a" alt="Native OpenGL UI">
   <img src="https://img.shields.io/badge/Capture-Wintun_%7C_utun_%7C_tun_L3_%2B_SOCKS5-10b981?style=flat-square&labelColor=0f172a" alt="Wintun + utun + tun L3 + SOCKS5">
@@ -153,15 +153,17 @@ Download the prebuilt package for your platform from **[GitHub Releases](https:/
 
 | Operating System | Architecture | Release Asset | Installation & Launch Notes |
 | :--- | :--- | :--- | :--- |
-| **Windows 10 / 11** | `x86_64` | `tachyon-desync-windows-amd64.msi`<br>`tachyon-desync-windows-amd64.exe`<br>`tachyon-desync-cli-windows-amd64.exe`<br>`tachyon-desync-windows-amd64.zip` | `.msi` installer (GUI + CLI), standalone GUI `.exe` with embedded `Wintun`, and dedicated console `tachyon-desync-cli`. For `TUN` mode, run as Administrator (or click **`UAC`** in the top bar). |
+| **Windows 10 / 11** | `x86_64` | `tachyon-desync-windows-amd64.msi`<br>`tachyon-desync-windows-amd64.exe`<br>`tachyon-desync-cli-windows-amd64.exe`<br>`tachyon-desync-cli-windows-amd64.zip`<br>`tachyon-desync-windows-amd64.zip` | `.msi` installer (GUI + CLI), standalone GUI `.exe` with embedded `Wintun`, standalone console `tachyon-desync-cli.exe`, and ready-to-use `tachyon-desync-cli-windows-amd64.zip` bundle (with `.bat` scripts and `CLI.md` documentation). For `TUN` mode, run as Administrator (or click **`UAC`** in the top bar). |
 | **Linux (Ubuntu / Debian / Mint / Kali)** | `x86_64`<br>`ARM64` | `tachyon-desync_amd64.deb`<br>`tachyon-desync_arm64.deb` | Install via `sudo dpkg -i tachyon-desync_amd64.deb`. Installs `/usr/bin/tachyon-desync` and `/usr/bin/tachyon-desync-cli`, grants `cap_net_admin,cap_net_raw+eip` to both, and adds a desktop launcher. |
-| **Linux (Any Distro / Headless Servers)** | `x86_64`<br>`ARM64` | `tachyon-desync-linux-amd64.tar.gz`<br>`tachyon-desync-linux-arm64.tar.gz`<br>`tachyon-desync-cli-linux-amd64.tar.gz`<br>`tachyon-desync-cli-linux-arm64.tar.gz` | `tachyon-desync-cli-*` builds have zero GUI dependencies (no X11/Wayland/OpenGL) for headless servers and scripts. Grant capabilities: `sudo setcap cap_net_admin,cap_net_raw+eip ./tachyon-desync-cli`. |
+| **Linux (Any Distro / Headless Servers)** | `x86_64`<br>`ARM64` | `tachyon-desync-linux-amd64.tar.gz`<br>`tachyon-desync-linux-arm64.tar.gz`<br>`tachyon-desync-cli-linux-amd64.tar.gz`<br>`tachyon-desync-cli-linux-arm64.tar.gz` | `tachyon-desync-cli-*` archives are built with zero GUI dependencies (no X11/Wayland/OpenGL) for headless servers and include ready-to-use `.sh` scripts, a `systemd` unit example, and `CLI.md` documentation. Grant capabilities: `sudo setcap cap_net_admin,cap_net_raw+eip ./tachyon-desync-cli`. |
 | **macOS 11+ (Universal: Apple Silicon & Intel)** | `Universal` (`M1–M4` + `x86_64`) | `tachyon-desync-macos-universal.dmg` | Open the `.dmg` and drag **`Tachyon Desync.app`** to `/Applications` (includes universal `tachyon-desync` and `tachyon-desync-cli`). |
-| **macOS 11+ (Standalone GUI & CLI Binaries)** | `ARM64` (`M1–M4`)<br>`Intel` (`x86_64`) | `tachyon-desync-macos-arm64.tar.gz`<br>`tachyon-desync-macos-amd64.tar.gz`<br>`tachyon-desync-cli-macos-arm64.tar.gz`<br>`tachyon-desync-cli-macos-amd64.tar.gz` | Standalone native GUI and lightweight CLI binaries for terminal or daemon execution. |
+| **macOS 11+ (Standalone GUI & CLI Binaries)** | `ARM64` (`M1–M4`)<br>`Intel` (`x86_64`) | `tachyon-desync-macos-arm64.tar.gz`<br>`tachyon-desync-macos-amd64.tar.gz`<br>`tachyon-desync-cli-macos-arm64.tar.gz`<br>`tachyon-desync-cli-macos-amd64.tar.gz` | Standalone native GUI and lightweight CLI archives (`tachyon-desync-cli-*` also bundle ready-to-use `.sh` scripts, a `launchd` example, and `CLI.md` documentation). |
 
 ### Command-Line Interface (`tachyon-desync-cli`) & Hotkeys
 
-For terminal workflows, automation scripts, and headless servers, a standalone **`tachyon-desync-cli`** binary is built with zero GUI dependencies (`--no-default-features`) and native console subsystem on Windows. All subcommands are also available via `tachyon-desync` with `--json` output:
+For terminal workflows, automation scripts, and headless servers, a standalone **`tachyon-desync-cli`** binary is built with zero GUI dependencies (`--no-default-features`) and native console subsystem on Windows. All subcommands are also available via `tachyon-desync` with `--json` output.
+
+For the full reference of all subcommands, flags, exit codes, and automation examples, see **[docs/CLI.en.md](docs/CLI.en.md)**. Ready-to-use launcher scripts and service templates (`*.bat`, `*.sh`, `systemd`, `launchd`) are available in `scripts/cli/` (and bundled inside the platform `tachyon-desync-cli-*` archives):
 
 ```bash
 # Help, version, and list of 42 adaptive recipes

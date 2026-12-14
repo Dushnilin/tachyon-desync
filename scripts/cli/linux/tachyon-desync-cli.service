@@ -1,0 +1,17 @@
+[Unit]
+Description=Tachyon Desync CLI (адаптивная десинхронизация пакетов)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/tachyon-desync-cli run --mode tun --quiet
+ExecStop=/usr/local/bin/tachyon-desync-cli stop --exit
+AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW
+Restart=on-failure
+RestartSec=3
+LimitNOFILE=65535
+
+[Install]
+WantedBy=multi-user.target

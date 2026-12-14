@@ -8,7 +8,7 @@
 <img src="assets/readme/hero-board.svg" width="100%" alt="Tachyon Desync — кроссплатформенный десктопный движок адаптивной десинхронизации пакетов L3/L4/L7">
 
 <p>
-  <a href="https://github.com/Dushnilin/tachyon-desync/releases/latest"><img src="https://img.shields.io/badge/release-v0.3.0-38bdf8?style=flat-square&labelColor=0f172a" alt="Release v0.3.0"></a>
+  <a href="https://github.com/Dushnilin/tachyon-desync/releases/latest"><img src="https://img.shields.io/badge/release-v0.3.1-38bdf8?style=flat-square&labelColor=0f172a" alt="Release v0.3.1"></a>
   <img src="https://img.shields.io/badge/Rust-2024_Edition-f97316?style=flat-square&logo=rust&logoColor=white&labelColor=0f172a" alt="Rust 2024">
   <img src="https://img.shields.io/badge/UI-Native_OpenGL_(egui)-38bdf8?style=flat-square&labelColor=0f172a" alt="Native OpenGL UI">
   <img src="https://img.shields.io/badge/Capture-Wintun_%7C_utun_%7C_tun_L3_%2B_SOCKS5-10b981?style=flat-square&labelColor=0f172a" alt="Wintun + utun + tun L3 + SOCKS5">
@@ -153,15 +153,17 @@
 
 | Операционная система | Архитектура | Файл релиза | Примечание по установке и запуску |
 | :--- | :--- | :--- | :--- |
-| **Windows 10 / 11** | `x86_64` | `tachyon-desync-windows-amd64.msi`<br>`tachyon-desync-windows-amd64.exe`<br>`tachyon-desync-cli-windows-amd64.exe`<br>`tachyon-desync-windows-amd64.zip` | Инсталлятор `.msi` (устанавливает GUI + CLI), автономный GUI `.exe` со встроенным `Wintun` и отдельный консольный `tachyon-desync-cli`. Для режима `TUN` запустите от имени Администратора (или нажмите **`UAC`** в шапке окна). |
+| **Windows 10 / 11** | `x86_64` | `tachyon-desync-windows-amd64.msi`<br>`tachyon-desync-windows-amd64.exe`<br>`tachyon-desync-cli-windows-amd64.exe`<br>`tachyon-desync-cli-windows-amd64.zip`<br>`tachyon-desync-windows-amd64.zip` | Инсталлятор `.msi` (устанавливает GUI + CLI), автономный GUI `.exe` со встроенным `Wintun`, отдельный консольный `tachyon-desync-cli.exe` и готовый CLI-архив `tachyon-desync-cli-windows-amd64.zip` (с `.bat`-скриптами и документацией `CLI.md`). Для режима `TUN` запустите от имени Администратора (или нажмите **`UAC`** в шапке окна). |
 | **Linux (Ubuntu / Debian / Mint / Kali)** | `x86_64`<br>`ARM64` | `tachyon-desync_amd64.deb`<br>`tachyon-desync_arm64.deb` | Установка: `sudo dpkg -i tachyon-desync_amd64.deb`. Устанавливает `/usr/bin/tachyon-desync` и `/usr/bin/tachyon-desync-cli`, автоматически назначает `cap_net_admin,cap_net_raw+eip` и добавляет ярлык в меню приложений. |
-| **Linux (Любой дистрибутив / серверы без GUI)** | `x86_64`<br>`ARM64` | `tachyon-desync-linux-amd64.tar.gz`<br>`tachyon-desync-linux-arm64.tar.gz`<br>`tachyon-desync-cli-linux-amd64.tar.gz`<br>`tachyon-desync-cli-linux-arm64.tar.gz` | Архивы `tachyon-desync-cli-*` собраны без GUI-зависимостей (X11/Wayland/OpenGL) для серверов и скриптов. Выдайте права: `sudo setcap cap_net_admin,cap_net_raw+eip ./tachyon-desync-cli`. |
+| **Linux (Любой дистрибутив / серверы без GUI)** | `x86_64`<br>`ARM64` | `tachyon-desync-linux-amd64.tar.gz`<br>`tachyon-desync-linux-arm64.tar.gz`<br>`tachyon-desync-cli-linux-amd64.tar.gz`<br>`tachyon-desync-cli-linux-arm64.tar.gz` | Архивы `tachyon-desync-cli-*` собраны без GUI-зависимостей (X11/Wayland/OpenGL) для серверов и скриптов и включают готовые `.sh`-скрипты, пример юнита `systemd` и документацию `CLI.md`. Выдайте права: `sudo setcap cap_net_admin,cap_net_raw+eip ./tachyon-desync-cli`. |
 | **macOS 11+ (Universal: Apple Silicon & Intel)** | `Universal` (`M1–M4` + `x86_64`) | `tachyon-desync-macos-universal.dmg` | Откройте `.dmg` и перетащите **`Tachyon Desync.app`** в папку `/Applications` (внутри пакета доступны `tachyon-desync` и `tachyon-desync-cli`). |
-| **macOS 11+ (Отдельные бинарники GUI и CLI)** | `ARM64` (`M1–M4`)<br>`Intel` (`x86_64`) | `tachyon-desync-macos-arm64.tar.gz`<br>`tachyon-desync-macos-amd64.tar.gz`<br>`tachyon-desync-cli-macos-arm64.tar.gz`<br>`tachyon-desync-cli-macos-amd64.tar.gz` | Архивы с нативными исполняемыми файлами GUI и облегчённого CLI для терминала или фоновых служб. |
+| **macOS 11+ (Отдельные бинарники GUI и CLI)** | `ARM64` (`M1–M4`)<br>`Intel` (`x86_64`) | `tachyon-desync-macos-arm64.tar.gz`<br>`tachyon-desync-macos-amd64.tar.gz`<br>`tachyon-desync-cli-macos-arm64.tar.gz`<br>`tachyon-desync-cli-macos-amd64.tar.gz` | Архивы с нативными исполняемыми файлами GUI и облегчённого CLI (`tachyon-desync-cli-*` дополнительно включают готовые `.sh`-скрипты, пример `launchd` и документацию `CLI.md`). |
 
 ### Интерфейс командной строки (`tachyon-desync-cli`) и горячие клавиши
 
-Для работы в терминале, скриптах и на серверах без графической оболочки поставляется отдельный консольный бинарник **`tachyon-desync-cli`** (без зависимостей `eframe`/OpenGL/X11/Wayland и с нативной консольной подсистемой Windows). Те же команды поддерживаются и в основном бинарнике `tachyon-desync` (с поддержкой `--json`):
+Для работы в терминале, скриптах и на серверах без графической оболочки поставляется отдельный консольный бинарник **`tachyon-desync-cli`** (без зависимостей `eframe`/OpenGL/X11/Wayland и с нативной консольной подсистемой Windows). Те же команды поддерживаются и в основном бинарнике `tachyon-desync` (с поддержкой `--json`).
+
+Полный справочник всех команд, флагов, кодов выхода и сценариев автоматизации доступен в **[docs/CLI.md](docs/CLI.md)**, а готовые сценарии запуска и шаблоны системных служб (`*.bat`, `*.sh`, `systemd`, `launchd`) — в каталоге `scripts/cli/` (также входят в платформенные архивы `tachyon-desync-cli-*`):
 
 ```bash
 # Справка, версия и список 42 рецептов

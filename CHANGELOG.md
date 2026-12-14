@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.3.1
+
+### Документация CLI и платформенные архивы со скриптами запуска
+
+- **Полная документация CLI (`docs/CLI.md`, `docs/CLI.en.md`)**: подробный справочник всех команд, флагов, кодов выхода (`0`/`1`/`2`), форматов `--json`, локального Control-IPC, оффлайн-режима, чекпоинтов адаптивки (SHA-256), примеров автоматизации (Windows `.bat` / Task Scheduler, Linux `.sh` / `setcap` / `systemd`, macOS `.sh` / `launchd`) и сводка 42 адаптивных рецептов.
+- **Платформенные скрипты запуска (`scripts/cli/`) и `.gitattributes`**:
+  - Windows (`scripts/cli/windows/`, CRLF): `start-tun.bat` (с безопасной UAC-элевацией через `TD_SCRIPT`/`TD_ARGS`), `start-proxy.bat`, `start-local-proxy.bat`, `status.bat`, `diagnose-domain.bat`, `dns-bench.bat`, `checkpoint-backup.bat`, `stop.bat` и `README.txt`.
+  - Linux (`scripts/cli/linux/`, LF): `start-tun.sh` (проверка `CAP_NET_ADMIN` / `root`), `start-proxy.sh`, `start-local-proxy.sh`, `status.sh`, `diagnose-domain.sh`, `dns-bench.sh`, `checkpoint-backup.sh`, `stop.sh`, `install-systemd.sh`, `tachyon-desync-cli.service` и `README.txt`.
+  - macOS (`scripts/cli/macos/`, LF): `start-tun.sh` (авто-`sudo` для `utun`), `start-proxy.sh`, `start-local-proxy.sh`, `status.sh`, `diagnose-domain.sh`, `dns-bench.sh`, `checkpoint-backup.sh`, `stop.sh`, `io.tachyon.desync.cli.plist` и `README.txt`.
+- **Обновлённая упаковка CLI-архивов в релизах (`.github/workflows/release.yml`)**:
+  - `tachyon-desync-cli-windows-amd64.zip` включает `tachyon-desync-cli.exe`, все `.bat`-скрипты, `README.txt`, `CLI.md` и `CLI.en.md`.
+  - `tachyon-desync-cli-linux-{amd64,arm64}.tar.gz` и `tachyon-desync-cli-macos-{arm64,amd64}.tar.gz` включают `tachyon-desync-cli`, исполняемые `.sh`-скрипты (LF, `0755`), `systemd`/`launchd` конфигурации, `README.txt`, `CLI.md` и `CLI.en.md`.
+
 ## 0.3.0
 
 ### Новые возможности и синхронизация с `tachyon-core v0.7.7-beta.2`
