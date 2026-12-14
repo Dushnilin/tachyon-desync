@@ -8,7 +8,7 @@
 <img src="assets/readme/hero-board.svg" width="100%" alt="Tachyon Desync — кроссплатформенный десктопный движок адаптивной десинхронизации пакетов L3/L4/L7">
 
 <p>
-  <a href="https://github.com/Dushnilin/tachyon-desync/releases/latest"><img src="https://img.shields.io/badge/release-v0.2.46-38bdf8?style=flat-square&labelColor=0f172a" alt="Release v0.2.46"></a>
+  <a href="https://github.com/Dushnilin/tachyon-desync/releases/latest"><img src="https://img.shields.io/badge/release-v0.3.0-38bdf8?style=flat-square&labelColor=0f172a" alt="Release v0.3.0"></a>
   <img src="https://img.shields.io/badge/Rust-2024_Edition-f97316?style=flat-square&logo=rust&logoColor=white&labelColor=0f172a" alt="Rust 2024">
   <img src="https://img.shields.io/badge/UI-Native_OpenGL_(egui)-38bdf8?style=flat-square&labelColor=0f172a" alt="Native OpenGL UI">
   <img src="https://img.shields.io/badge/Capture-Wintun_%7C_utun_%7C_tun_L3_%2B_SOCKS5-10b981?style=flat-square&labelColor=0f172a" alt="Wintun + utun + tun L3 + SOCKS5">
@@ -18,13 +18,13 @@
 
 <p>
   <strong>Нативный кроссплатформенный десктопный комплекс адаптивной доставки трафика, фрагментации TLS-записей и пакетной десинхронизации L3/L4/L7 для Windows, любого Linux и любого macOS.</strong><br>
-  Трёхуровневый селектор <code>AdaptiveBrain L1–L3</code> (28 TCP + 6 UDP рецептов) · гейт верификации <code>32 / 192 КиБ</code> · виртуальный адаптер <code>Wintun / utun / tun L3</code> (IPv4 + IPv6) со стеком <code>smoltcp</code> (<code>BBR</code>/<code>CUBIC</code>/<code>Reno</code>) · фильтрация по процессам (PID) · чистый DNS (<code>DoH</code> / <code>DoT</code> / <code>UDP</code> + бенчмарк) · полноценный <code>CLI</code> + локальный IPC · авто-калибровка TTL · собственная рамка окна на <code>OpenGL</code>.
+  Трёхуровневый селектор <code>AdaptiveBrain L1–L3</code> (42 TCP + 6 UDP рецепта) · гейт верификации <code>32 / 192 КиБ</code> · виртуальный адаптер <code>Wintun / utun / tun L3</code> (IPv4 + IPv6) со стеком <code>smoltcp</code> (<code>BBR</code>/<code>CUBIC</code>/<code>Reno</code>) · фильтрация по процессам (PID) · чистый DNS (<code>DoH</code> / <code>DoT</code> / <code>UDP</code> + бенчмарк) · отдельный консольный бинарник <code>tachyon-desync-cli</code> + локальный IPC · авто-калибровка TTL · собственная рамка окна на <code>OpenGL</code>.
 </p>
 
 <p>
   <a href="#быстрый-старт-и-готовые-сборки">Быстрый старт</a> ·
   <a href="#ключевые-возможности-и-интерфейс">Возможности</a> ·
-  <a href="#конвейер-десинхронизации-и-28-рецептов">Рецепты L1–L3</a> ·
+  <a href="#конвейер-десинхронизации-и-42-рецепта">Рецепты L1–L3</a> ·
   <a href="#режимы-перехвата-и-маршрутизация-по-процессам">TUN L3 и процессы</a> ·
   <a href="#интерфейс-командной-строки-cli-и-горячие-клавиши">CLI</a> ·
   <a href="#сборка-из-исходного-кода">Сборка</a>
@@ -54,11 +54,11 @@
 - **Трёхуровневый селектор `AdaptiveBrain L1–L3`**:
   - **`L1` (память домена, TTL 7 суток)**: мгновенно применяет проверенный рабочий рецепт для конкретного хоста (`SNI` / `Host`) из энергонезависимого кэша `runtime-state.json`.
   - **`L2` (память подсети `/24`)**: если новый поддомен обращается к уже известной серверной подсети `/24`, автоматически подставляет рецепт этой подсети без лишнего перебора.
-  - **`L3` (глобальный рейтинг канала)**: ранжирует все 28 рецептов по целочисленной статистике `RecipeStats` (вероятность успеха + `EWMA RTT`) и пассивному профилю маршрута `IspFingerprint`.
+  - **`L3` (глобальный рейтинг канала)**: ранжирует все 42 рецепта по целочисленной статистике `RecipeStats` (вероятность успеха + `EWMA RTT`) и пассивному профилю маршрута `IspFingerprint`.
 - **Контрольный гейт `32 КиБ` и защита от тихого сброса сессии**: рецепт признаётся рабочим и закрепляется за доменом только после подтверждённой прикладной передачи (как в боевом потоке с живым закреплением на `256 КиБ` и учётом интервалов тишины `active_elapsed`, так и при конвейерной 1-RTT `TLS 1.3` верификации `> 32 КиБ` / `192 КиБ` в Генераторе и Конструкторе). При серии сбросов (`TCP RST`) запускается автоматическое фоновое переобучение.
 - **Чистый DNS (`DoH` / `DoT` / `UDP`), бенчмарк и локальный `hosts`**: встроенный резолвер поддерживает `DoH` (`RFC 8484`), `DoT` (`RFC 7858`, keep-alive) с десинхронизацией (`desync_doh_dot`), нестандартные UDP-порты (`77.88.8.8:1253`, `208.67.222.222:5353`), раздельную маршрутизацию локальных/`.ru` доменов (`split_local_ru`), `PTR` `.arpa`, `Turbo Cache`, 2-фазный бенчмарк с авторекомендацией и встроенный редактор `hosts` без изменения системных файлов.
 - **Генератор стратегий, авто-калибровка TTL и визуализатор `ClientHello`**:
-  - Активный перебор всех 28 рецептов для любого домена в один клик с верификацией чтения `> 32 КиБ` или потоковым зондом `192 КиБ`, измерением задержки (`RTT ms`), глубоким поиском комбинаций и сохранением именованных пользовательских профилей.
+  - Активный перебор всех 42 рецептов для любого домена в один клик с верификацией чтения `> 32 КиБ` или потоковым зондом `192 КиБ`, измерением задержки (`RTT ms`), глубоким поиском комбинаций и сохранением именованных пользовательских профилей.
   - Поиск минимального рабочего `Auto-TTL` в диапазоне хопов `2..10` до целевого узла без доставки фейкового сегмента конечному серверу.
   - Пошаговая диаграмма нарезки `TLS ClientHello` (`SNI`, `SLD`, `midsld`, `endhost`, 7-точечный `Split`, `TlsRec`, `Fake`) и живой предпросмотр JSON-конфигурации.
 - **10 преднастроенных категорий и маршрутизация по процессам**: готовые списки доменов и подсетей с индивидуальными `UDP портами` и `UDP TTL` (YouTube, Discord, Telegram, ИИ-платформы, стриминг, игровые сервисы, разработка, внутренние ресурсы), приоритет списков поверх встроенного игрового байпаса, выбор процессов в один клик и поддержка каскадной пересылки через внешний прокси (`SOCKS5://` или `HTTP://`).
@@ -68,19 +68,19 @@
 | **`Авто` (`Auto`)** | Сводные карточки (`Активные потоки`, `После десинка`, `Трафик RX/TX`, `Кэш доменов`), 60-секундный график телеметрии, панель **`Network Stack & Tuning`** (`BBR`/`CUBIC`, пресеты `Turbo 4K` / `Default`, автотюнинг буферов и MTU), настройка Чистого DNS и локального `hosts`, проверка 6 сервисов в один клик, панель категорий, таблица закреплённых доменов и сброс кэша `AdaptiveBrain`. |
 | **`DNS`** | Настройка транспортов `DoH` / `DoT` / `UDP`, выбор `Parallel`/`Sequential` failover, `Turbo Cache`, `desync_doh_dot`, `split_local_ru`, 2-фазный бенчмарк с автонастройкой (`Применить по завершении`), многодоменный тест скорости и сброс DNS-кэша. |
 | **`Потоки` (`Flows`)** | Живой монитор активных и недавних TCP/UDP сессий с отображением процесса, целевого домена/IP, применённого рецепта, счётчиков приёма/отдачи и кнопками быстрой отправки домена в Генератор или в список исключений (`Прямое`). |
-| **`Генератор` (`Generator`)** | Автоматический подбор рецепта по 28 стратегиям (`32 / 192 КиБ`), калибровка оптимального `Auto-TTL` (`2..10` хопов), диаграмма разрезов `ClientHello`, именованные профили, сброс кэша и конструктор (`Split`, `TlsRec`, `Fake`, `Disorder`, `OOB`, `wsize` / `scale`, пул SNI, `Fake Payload Hex`, `IPv6 Ext` / `ah` / `finrst` / `ipfrag`, `udp_fake_payload` / `udp_out_range` / `udp_keep_socket`). |
+| **`Генератор` (`Generator`)** | Автоматический подбор рецепта по 42 стратегиям (`32 / 192 КиБ`), калибровка оптимального `Auto-TTL` (`2..10` хопов), диаграмма разрезов `ClientHello`, именованные профили, сброс кэша и QUIC, сохранение SHA-256 чекпоинта и конструктор (`Split`, `TlsRec`, `Fake`, `Disorder`, `FakedSplit`, `FakedDisorder`, `FirstByte`, `OOB`, `wsize` / `scale`, пул SNI, `Fake Payload Hex`, `IPv6 Ext` / `ip6_routing` / `ah` / `finrst` / `tcb_teardown` / `pastseq` / `ipfrag`, `udp_fake_payload` / `udp_out_range` / `udp_keep_socket`). |
 | **`Списки` (`Lists`)** | Управление фильтрацией по процессам и работой списков поверх игрового байпаса, индивидуальная привязка стратегии к процессу, каскадный прокси (`Upstream SOCKS5/HTTP`), экспорт/импорт бэкапа и редактирование 10 списков доменов/CIDR (`UDP порты`, `UDP TTL`). |
-| **`Журнал` (`Logs`)** | Сворачиваемый рейтинг 28 рецептов на канале (`L3 Scoreboard`), фильтрация событий по категориям (`desync`, `tun`, `proxy`, `quic`, `probe`, `system`), копирование лога и полного диагностического отчёта (`DiagnosticReport`) в буфер обмена. |
+| **`Журнал` (`Logs`)** | Сворачиваемый рейтинг 42 рецептов на канале (`L3 Scoreboard`), фильтрация событий по категориям (`desync`, `tun`, `proxy`, `quic`, `probe`, `system`), копирование лога и полного диагностического отчёта (`DiagnosticReport`) в буфер обмена. |
 
 ---
 
 <p align="center">
-  <img src="assets/readme/section-pipeline.svg" width="100%" alt="Конвейер десинхронизации и 28 рецептов">
+  <img src="assets/readme/section-pipeline.svg" width="100%" alt="Конвейер десинхронизации и 42 рецепта">
 </p>
 
-## Конвейер десинхронизации и 28 рецептов
+## Конвейер десинхронизации и 42 рецепта
 
-При установке соединения в режиме **`Авто (28 рецептов)`** движок анализирует первое исходящее сообщение (`TLS ClientHello` или `HTTP Request`), вычисляет семантические смещения внутри пакета (`pos 1`, `sni_ext`, `host_start`, `sld_start`, `midsld`, `sld_end`, `host_end`) и применяет один из 28 рецептов TCP или 6 рецептов UDP/QUIC:
+При установке соединения в режиме **`Авто (42 рецепта)`** движок анализирует первое исходящее сообщение (`TLS ClientHello` или `HTTP Request`), вычисляет семантические смещения внутри пакета (`pos 1`, `sni_ext`, `host_start`, `sld_start`, `midsld`, `sld_end`, `host_end`) и применяет один из 42 рецептов TCP или 6 рецептов UDP/QUIC:
 
 | ID | Название рецепта | Техника трансформации на линии |
 | :---: | :--- | :--- |
@@ -112,6 +112,20 @@
 | **`#25`** | `5-Seg HostFakeSplit (Md5BadAck, vk.com)` | Пятисегментный `HostFakeSplit` с пред- и пост-декоями `vk.com` и `Md5BadAck`. |
 | **`#26`** | `FakeDisorder FinRst + PadEncap (midsld)` | Подменный пакет `Md5BadAck` с ограниченным по хопам `FIN\|RST\|ACK`-декоем сброса состояния и инкапсуляцией `PadEncap`. |
 | **`#27`** | `IPv6 DestOpt2 + FakeDisorder + TlsRec (fonts.google.com)` | Двойной заголовок расширения IPv6 `Destination Options` с `FakeDisorder`, `TlsRec` и шаблоном `fonts.google.com`. |
+| **`#28`** | `NoFake MultiDisorder` | Чистая многоточечная внепорядочная сегментация без инъекции подменных пакетов. |
+| **`#29`** | `NoFake 7-Point MultiDisorder + DataPhase` | Семиточечный `MultiDisorder` без фейков с прогревом фазы данных. |
+| **`#30`** | `NoFake 7-Point MultiSplit + SeqOvl=5` | Семиточечная сегментация с коротким перекрытием TLS-заголовка (`seqovl=5`) без фейков. |
+| **`#31`** | `BadSum@2x4 + 7-Point MultiDisorder + DataPhase` | Дозированный `BadSum` на позиции `2` (`×4`) в сочетании с семиточечным `MultiDisorder` и фазой данных. |
+| **`#32`** | `BadSum@2x2 + 7-Point MultiDisorder + DataPhase` | Сниженная доза `BadSum@2` (`×2`) с семиточечным `MultiDisorder` и прогревом фазы данных. |
+| **`#33`** | `NoFake MultiDisorder + wsize=1:scale=6` | Чистый `MultiDisorder` с предконнектным окном `wsize=1`, `Window Scale = 6` для контроля окна ответа. |
+| **`#34`** | `SendEcho x2 + NoFake MultiDisorder` | Повторная подача двух исходных сырых сегментов на `seq=0` с чистым `MultiDisorder`. |
+| **`#35`** | `FakedSplit + SeqOvl=384 + TlsRec (MD5, vk.com)` | Режим `FakedSplit` с глубоким перекрытием `seqovl=384`, дроблением TLS-записи и `TCP MD5`. |
+| **`#36`** | `FakedDisorder + SeqOvl=512 + Md5BadAck + DataPhase` | Режим `FakedDisorder` с перекрытием `seqovl=512`, `Md5BadAck` и прогревом фазы данных. |
+| **`#37`** | `FirstByte (1B PSH=0 + SNI split + DataPhase)` | Отправка стартового байта с паузой, разрез по `SNI` и прогрев фазы данных без raw-сокетов. |
+| **`#38`** | `TcbTeardown + 7-Point MultiDisorder + DataPhase` | Предстартовый сброс транзитного состояния (`RST + FIN\|ACK`) с семиточечным `MultiDisorder`. |
+| **`#39`** | `FakeSplit + PastSeq x2 (gosuslugi.ru)` | `FakeSplit` с двукратным декоем `PastSeq` (устойчив к фильтрации опции `TCP MD5`). |
+| **`#40`** | `FakeDisorder + TlsRec + wsize=1:scale=6 + SeqOvl=64` | Профиль для `TLS 1.2`: `TlsRec`, `wsize=1:scale=6`, `seqovl=64` и `Md5BadAck`. |
+| **`#41`** | `IPFrag + BadSum@2x4 + FakeDisorder + DataPhase` | Комбинация обратной IP-фрагментации (`ipfrag`), `BadSum@2×4`, `FakeDisorder` и фазы данных. |
 
 Для протокола **UDP / QUIC** и голосовых датаграмм автоматически применяются 6 специализированных рецептов (`#0..#5`: серии подменных датаграмм `QUIC Initial`, псевдослучайные 24-байтные `opaque`-пакеты с выравниванием `udplen`, заголовки `IPv6 HopByHop` и многошаговый `TTL 2..5`), а для браузерного трафика поддерживается мгновенный перевод `QUIC UDP/443 -> TCP/TLS` через `ICMP Port Unreachable`.
 
@@ -139,40 +153,50 @@
 
 | Операционная система | Архитектура | Файл релиза | Примечание по установке и запуску |
 | :--- | :--- | :--- | :--- |
-| **Windows 10 / 11** | `x86_64` | `tachyon-desync-windows-amd64.exe`<br>`tachyon-desync-windows-amd64.zip` | Автономный `.exe` со встроенным драйвером `Wintun`. Для режима `TUN` запустите от имени Администратора (или нажмите кнопку **`UAC`** в шапке окна). |
-| **Linux (Ubuntu / Debian / Mint / Kali)** | `x86_64`<br>`ARM64` | `tachyon-desync_amd64.deb`<br>`tachyon-desync_arm64.deb` | Установка: `sudo dpkg -i tachyon-desync_amd64.deb`. Пакет автоматически назначает `cap_net_admin,cap_net_raw+eip` на `/usr/bin/tachyon-desync` и добавляет ярлык в меню приложений. |
-| **Linux (Любой дистрибутив: Arch, Fedora, NixOS, Alpine и др.)** | `x86_64`<br>`ARM64` | `tachyon-desync-linux-amd64.tar.gz`<br>`tachyon-desync-linux-arm64.tar.gz` | Распакуйте бинарный файл и выдайте права на сетевой стек: `sudo setcap cap_net_admin,cap_net_raw+eip ./tachyon-desync` (или запускайте через `sudo ./tachyon-desync`). |
-| **macOS 11+ (Universal: Apple Silicon & Intel)** | `Universal` (`M1–M4` + `x86_64`) | `tachyon-desync-macos-universal.dmg` | Откройте `.dmg` и перетащите **`Tachyon Desync.app`** в папку `/Applications`. Для активации `utun` приложение запросит права администратора через стандартное окно macOS. |
-| **macOS 11+ (Отдельные бинарники)** | `ARM64` (`M1–M4`)<br>`Intel` (`x86_64`) | `tachyon-desync-macos-arm64.tar.gz`<br>`tachyon-desync-macos-amd64.tar.gz` | Архивы с нативным исполняемым файлом `tachyon-desync` для запуска из терминала или собственных скриптов. |
+| **Windows 10 / 11** | `x86_64` | `tachyon-desync-windows-amd64.msi`<br>`tachyon-desync-windows-amd64.exe`<br>`tachyon-desync-cli-windows-amd64.exe`<br>`tachyon-desync-windows-amd64.zip` | Инсталлятор `.msi` (устанавливает GUI + CLI), автономный GUI `.exe` со встроенным `Wintun` и отдельный консольный `tachyon-desync-cli`. Для режима `TUN` запустите от имени Администратора (или нажмите **`UAC`** в шапке окна). |
+| **Linux (Ubuntu / Debian / Mint / Kali)** | `x86_64`<br>`ARM64` | `tachyon-desync_amd64.deb`<br>`tachyon-desync_arm64.deb` | Установка: `sudo dpkg -i tachyon-desync_amd64.deb`. Устанавливает `/usr/bin/tachyon-desync` и `/usr/bin/tachyon-desync-cli`, автоматически назначает `cap_net_admin,cap_net_raw+eip` и добавляет ярлык в меню приложений. |
+| **Linux (Любой дистрибутив / серверы без GUI)** | `x86_64`<br>`ARM64` | `tachyon-desync-linux-amd64.tar.gz`<br>`tachyon-desync-linux-arm64.tar.gz`<br>`tachyon-desync-cli-linux-amd64.tar.gz`<br>`tachyon-desync-cli-linux-arm64.tar.gz` | Архивы `tachyon-desync-cli-*` собраны без GUI-зависимостей (X11/Wayland/OpenGL) для серверов и скриптов. Выдайте права: `sudo setcap cap_net_admin,cap_net_raw+eip ./tachyon-desync-cli`. |
+| **macOS 11+ (Universal: Apple Silicon & Intel)** | `Universal` (`M1–M4` + `x86_64`) | `tachyon-desync-macos-universal.dmg` | Откройте `.dmg` и перетащите **`Tachyon Desync.app`** в папку `/Applications` (внутри пакета доступны `tachyon-desync` и `tachyon-desync-cli`). |
+| **macOS 11+ (Отдельные бинарники GUI и CLI)** | `ARM64` (`M1–M4`)<br>`Intel` (`x86_64`) | `tachyon-desync-macos-arm64.tar.gz`<br>`tachyon-desync-macos-amd64.tar.gz`<br>`tachyon-desync-cli-macos-arm64.tar.gz`<br>`tachyon-desync-cli-macos-amd64.tar.gz` | Архивы с нативными исполняемыми файлами GUI и облегчённого CLI для терминала или фоновых служб. |
 
-### Интерфейс командной строки (CLI) и горячие клавиши
+### Интерфейс командной строки (`tachyon-desync-cli`) и горячие клавиши
 
-Все CLI-команды автоматически подключаются к родительской консоли на Windows (`AttachConsole`) и поддерживают машинный вывод `--json`:
+Для работы в терминале, скриптах и на серверах без графической оболочки поставляется отдельный консольный бинарник **`tachyon-desync-cli`** (без зависимостей `eframe`/OpenGL/X11/Wayland и с нативной консольной подсистемой Windows). Те же команды поддерживаются и в основном бинарнике `tachyon-desync` (с поддержкой `--json`):
 
 ```bash
-# Справка, версия и список 28 рецептов
-tachyon-desync --help
-tachyon-desync --version --json
-tachyon-desync recipes
+# Справка, версия и список 42 рецептов
+tachyon-desync-cli --help
+tachyon-desync-cli --version --json
+tachyon-desync-cli recipes
 
-# Консольный режим (headless) с переопределением режима и порта
-tachyon-desync run --mode tun --port 7897
+# Консольный демон (headless) с режимом, портом и загрузкой чекпоинта
+tachyon-desync-cli run --mode tun --port 7897 --checkpoint adaptive_cp.json
 
-# Подбор стратегии, проверка 192 КиБ, авто-TTL и диагностика окружения
-tachyon-desync probe youtube.com --stream-192k --ttl
-tachyon-desync dns bench --apply
-tachyon-desync dns speed
-tachyon-desync doctor
+# Диагностика маршрута, бинарный поиск TTL и расширенные зонды (PQ / TLS 1.2 / QUIC / 192 КиБ)
+tachyon-desync-cli diagnose youtube.com
+tachyon-desync-cli ttl youtube.com --binary
+tachyon-desync-cli probe youtube.com --sweep --192k --pq-hello --ttl
+tachyon-desync-cli probe discord.com --quic
+tachyon-desync-cli dns bench --apply
+tachyon-desync-cli doctor
 
-# Управление уже запущенным GUI/фоновым процессом через локальный Control-IPC
-tachyon-desync status
-tachyon-desync flows
-tachyon-desync pin example.com 14
-tachyon-desync toggle
-tachyon-desync stop --exit
+# Управление процессом, списками и обученной базой AdaptiveBrain (Control-IPC + оффлайн)
+tachyon-desync-cli status
+tachyon-desync-cli flows
+tachyon-desync-cli domains
+tachyon-desync-cli pin example.com 35
+tachyon-desync-cli unpin example.com
+tachyon-desync-cli unban example.com
+tachyon-desync-cli relearn example.com
+tachyon-desync-cli quic-reset youtube.com
+tachyon-desync-cli lists sync
+tachyon-desync-cli toggle
+tachyon-desync-cli stop --exit
 
-# Экспорт/импорт конфигурации и запуск свёрнутым в трей
-tachyon-desync config export backup-state.json
+# Чекпоинты адаптивки (SHA-256) и экспорт/импорт конфигурации
+tachyon-desync-cli checkpoint export adaptive_cp.json
+tachyon-desync-cli checkpoint import adaptive_cp.json --if-empty
+tachyon-desync-cli config export backup-state.json
 tachyon-desync --minimized
 ```
 
@@ -190,8 +214,11 @@ tachyon-desync --minimized
 
 ```bash
 # Сборка и запуск тестов (Windows / Linux / macOS)
-cargo test
+cargo test -- --test-threads=1
 cargo build --release
+
+# Сборка только облегчённого консольного бинарника без GUI-зависимостей
+cargo build --release --no-default-features --bin tachyon-desync-cli
 ```
 
 На Linux (Ubuntu / Debian) перед сборкой установите заголовки графической подсистемы:

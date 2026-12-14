@@ -8,7 +8,7 @@
 <img src="assets/readme/hero-board.en.svg" width="100%" alt="Tachyon Desync — Cross-Platform Desktop L3/L4/L7 Adaptive Packet Desynchronizer">
 
 <p>
-  <a href="https://github.com/Dushnilin/tachyon-desync/releases/latest"><img src="https://img.shields.io/badge/release-v0.2.46-38bdf8?style=flat-square&labelColor=0f172a" alt="Release v0.2.46"></a>
+  <a href="https://github.com/Dushnilin/tachyon-desync/releases/latest"><img src="https://img.shields.io/badge/release-v0.3.0-38bdf8?style=flat-square&labelColor=0f172a" alt="Release v0.3.0"></a>
   <img src="https://img.shields.io/badge/Rust-2024_Edition-f97316?style=flat-square&logo=rust&logoColor=white&labelColor=0f172a" alt="Rust 2024">
   <img src="https://img.shields.io/badge/UI-Native_OpenGL_(egui)-38bdf8?style=flat-square&labelColor=0f172a" alt="Native OpenGL UI">
   <img src="https://img.shields.io/badge/Capture-Wintun_%7C_utun_%7C_tun_L3_%2B_SOCKS5-10b981?style=flat-square&labelColor=0f172a" alt="Wintun + utun + tun L3 + SOCKS5">
@@ -18,13 +18,13 @@
 
 <p>
   <strong>Native cross-platform desktop suite for adaptive traffic delivery, TLS record fragmentation, and L3/L4/L7 packet desynchronization across Windows, any Linux distribution, and any macOS system.</strong><br>
-  Three-tier <code>AdaptiveBrain L1–L3</code> selector (28 TCP + 6 UDP recipes) · <code>32 / 192 KiB</code> inbound verification gate · virtual <code>Wintun / utun / tun L3</code> adapter (IPv4 + IPv6) with userspace <code>smoltcp</code> stack (<code>BBR</code>/<code>CUBIC</code>/<code>Reno</code>) · per-process PID filtering · Clean DNS (<code>DoH</code> / <code>DoT</code> / <code>UDP</code> + benchmark) · full <code>CLI</code> &amp; Control-IPC · Auto-TTL calibration · custom <code>OpenGL</code> window frame.
+  Three-tier <code>AdaptiveBrain L1–L3</code> selector (42 TCP + 6 UDP recipes) · <code>32 / 192 KiB</code> inbound verification gate · virtual <code>Wintun / utun / tun L3</code> adapter (IPv4 + IPv6) with userspace <code>smoltcp</code> stack (<code>BBR</code>/<code>CUBIC</code>/<code>Reno</code>) · per-process PID filtering · Clean DNS (<code>DoH</code> / <code>DoT</code> / <code>UDP</code> + benchmark) · standalone headless <code>tachyon-desync-cli</code> &amp; Control-IPC · Auto-TTL calibration · custom <code>OpenGL</code> window frame.
 </p>
 
 <p>
   <a href="#quick-start--prebuilt-binaries">Quick Start</a> ·
   <a href="#key-capabilities--interface">Capabilities</a> ·
-  <a href="#desynchronization-pipeline--28-recipes">L1–L3 Recipes</a> ·
+  <a href="#desynchronization-pipeline--42-recipes">L1–L3 Recipes</a> ·
   <a href="#capture-modes--per-process-routing">TUN L3 &amp; Process Filter</a> ·
   <a href="#command-line-interface-cli--hotkeys">CLI</a> ·
   <a href="#building-from-source">Build</a>
@@ -54,11 +54,11 @@
 - **Three-Tier `AdaptiveBrain L1–L3` Selector**:
   - **`L1` (Domain Memory, 7-day TTL)**: immediately applies the verified winning recipe for a known hostname (`SNI` / `Host`) from persistent `runtime-state.json`.
   - **`L2` (`/24` Subnet Cache)**: when connecting to a new subdomain hosted on an already learned `/24` IPv4 prefix, reuses the subnet's winning recipe without probing overhead.
-  - **`L3` (Global Channel Scoreboard)**: ranks all 28 TCP recipes using integer `RecipeStats` (success probability + `EWMA RTT`) and passive `IspFingerprint` path profiling.
+  - **`L3` (Global Channel Scoreboard)**: ranks all 42 TCP recipes using integer `RecipeStats` (success probability + `EWMA RTT`) and passive `IspFingerprint` path profiling.
 - **`32 KiB` Verification Gate & Silent-Drop Protection**: a candidate recipe is promoted to `L1`/`L2` only after verified application payload transfer (both on live streams with `256 KiB` promotion and `active_elapsed` idle subtraction, and via pipelined 1-RTT `TLS 1.3` `> 32 KiB` / `192 KiB` probing in the Generator and Constructor). Consecutive `TCP RST` bursts automatically trigger background re-probing.
 - **Clean DNS (`DoH` / `DoT` / `UDP`), Benchmark & Local `hosts` Overrides**: built-in resolver supports `DoH` (`RFC 8484`), `DoT` (`RFC 7858`, keep-alive) with optional packet desynchronization (`desync_doh_dot`), non-standard UDP ports (`77.88.8.8:1253`, `208.67.222.222:5353`), split `.ru`/domestic routing (`split_local_ru`), `PTR` `.arpa`, `Turbo Cache`, a 2-phase benchmark with auto-recommendation, and a built-in `hosts` editor without modifying OS files.
 - **Strategy Generator, Auto-TTL Calibration & `ClientHello` Visualizer**:
-  - One-click `32 / 192 KiB` probing across all 28 reference recipes for any target domain with `RTT ms` measurement, automatic deep combination search, and named custom profiles.
+  - One-click `32 / 192 KiB` probing across all 42 reference recipes for any target domain with `RTT ms` measurement, automatic deep combination search, and named custom profiles.
   - Active `Auto-TTL` hop discovery (`2..10` hops) to find the exact minimum TTL that reaches transit middleboxes without reaching the destination server.
   - Interactive `TLS ClientHello` slice diagram (`SNI`, `SLD`, `midsld`, `endhost`, 7-point `Split`, `TlsRec`, `Fake`) and live JSON configuration preview.
 - **10 Built-in Service Categories & Per-Process Routing**: curated domain/CIDR lists with per-list `UDP ports` and `UDP TTL` (YouTube, Discord, Telegram, AI Platforms, Streaming, Gaming, Development, Domestic Direct), domain-list priority over built-in game/anticheat bypass, one-click process picker, and optional upstream proxy chaining (`SOCKS5://` or `HTTP://`).
@@ -68,19 +68,19 @@
 | **`Auto`** | Four summary metric cards (`Active flows`, `Desynced`, `Traffic RX/TX`, `Domain cache`), 60-second telemetry chart, **`Network Stack & Tuning`** panel (`BBR`/`CUBIC`, `Turbo 4K` / `Default` presets, buffer auto-tuning & MTU), Clean DNS & local `hosts` controls, one-click service health check, category grid, pinned domain table, and `AdaptiveBrain` cache reset. |
 | **`DNS`** | `DoH` / `DoT` / `UDP` transport setup, `Parallel`/`Sequential` failover, `Turbo Cache`, `desync_doh_dot`, `split_local_ru`, 2-phase benchmark with auto-apply recommendation, multi-domain speed test, and DNS cache flush. |
 | **`Flows`** | Live monitor of active and recent TCP/UDP flows showing process name, target domain/IP, applied recipe, RX/TX byte counters, and quick actions to send a domain to the Generator or bypass list (`Direct`). |
-| **`Generator`** | Automated 28-recipe per-domain `32 / 192 KiB` probing, `Auto-TTL` hop calibration (`2..10` hops), visual `ClientHello` offset inspector, named profiles, cache reset, and custom profile builder (`Split`, `TlsRec`, `Fake`, `Disorder`, `OOB`, `wsize` / `scale`, SNI pool, `Fake Payload Hex`, `IPv6 Ext` / `ah` / `finrst` / `ipfrag`, `udp_fake_payload` / `udp_out_range` / `udp_keep_socket`). |
+| **`Generator`** | Automated 42-recipe per-domain `32 / 192 KiB` probing, `Auto-TTL` hop calibration (`2..10` hops), visual `ClientHello` offset inspector, named profiles, cache/QUIC reset, SHA-256 checkpoint export, and custom profile builder (`Split`, `TlsRec`, `Fake`, `Disorder`, `FakedSplit`, `FakedDisorder`, `FirstByte`, `OOB`, `wsize` / `scale`, SNI pool, `Fake Payload Hex`, `IPv6 Ext` / `ip6_routing` / `ah` / `finrst` / `tcb_teardown` / `pastseq` / `ipfrag`, `udp_fake_payload` / `udp_out_range` / `udp_keep_socket`). |
 | **`Lists`** | Per-application process filter and list priority over game bypass, per-process strategy overrides, upstream proxy chaining (`SOCKS5/HTTP`), full JSON backup export/import, and editor for all 10 domain/subnet lists (`UDP ports`, `UDP TTL`). |
-| **`Logs`** | Collapsible `L3` channel scoreboard across all 28 recipes, category filter (`desync`, `tun`, `proxy`, `quic`, `probe`, `system`), click-to-copy log rows, and one-click export of logs & full `DiagnosticReport` to clipboard. |
+| **`Logs`** | Collapsible `L3` channel scoreboard across all 42 recipes, category filter (`desync`, `tun`, `proxy`, `quic`, `probe`, `system`), click-to-copy log rows, and one-click export of logs & full `DiagnosticReport` to clipboard. |
 
 ---
 
 <p align="center">
-  <img src="assets/readme/section-pipeline.en.svg" width="100%" alt="Desynchronization Pipeline and 28 Recipes">
+  <img src="assets/readme/section-pipeline.en.svg" width="100%" alt="Desynchronization Pipeline and 42 Recipes">
 </p>
 
-## Desynchronization Pipeline & 28 Recipes
+## Desynchronization Pipeline & 42 Recipes
 
-In **`Auto (28 recipes)`** mode, the engine inspects the first outbound payload (`TLS ClientHello` or `HTTP Request`), computes semantic markers (`pos 1`, `sni_ext`, `host_start`, `sld_start`, `midsld`, `sld_end`, `host_end`), and executes one of 28 TCP recipes or 6 UDP/QUIC recipes:
+In **`Auto (42 recipes)`** mode, the engine inspects the first outbound payload (`TLS ClientHello` or `HTTP Request`), computes semantic markers (`pos 1`, `sni_ext`, `host_start`, `sld_start`, `midsld`, `sld_end`, `host_end`), and executes one of 42 TCP recipes or 6 UDP/QUIC recipes:
 
 | ID | Recipe Name | Wire-Level Transformation |
 | :---: | :--- | :--- |
@@ -112,6 +112,20 @@ In **`Auto (28 recipes)`** mode, the engine inspects the first outbound payload 
 | **`#25`** | `5-Seg HostFakeSplit (Md5BadAck, vk.com)` | 5-segment `HostFakeSplit` with pre- and post-position `vk.com` decoys and `Md5BadAck` fooling. |
 | **`#26`** | `FakeDisorder FinRst + PadEncap (midsld)` | `Md5BadAck` decoy followed by a hop-limited `FIN\|RST\|ACK` state-flush probe and `PadEncap` framing. |
 | **`#27`** | `IPv6 DestOpt2 + FakeDisorder + TlsRec (fonts.google.com)` | Dual `IPv6 Destination Options` extension headers paired with `FakeDisorder`, `TlsRec`, and `fonts.google.com` template. |
+| **`#28`** | `NoFake MultiDisorder` | Pure multi-point out-of-order segmentation with zero fake packets. |
+| **`#29`** | `NoFake 7-Point MultiDisorder + DataPhase` | 7-point no-fake `MultiDisorder` combined with data-phase warmup segmentation. |
+| **`#30`** | `NoFake 7-Point MultiSplit + SeqOvl=5` | 7-point no-fake `MultiSplit` with short TLS-header `seqovl=5` overlap. |
+| **`#31`** | `BadSum@2x4 + 7-Point MultiDisorder + DataPhase` | Dosed `BadSum` decoy at offset `2` (`×4`) paired with 7-point `MultiDisorder` and data-phase warmup. |
+| **`#32`** | `BadSum@2x2 + 7-Point MultiDisorder + DataPhase` | Reduced-dose `BadSum@2` (`×2`) with 7-point `MultiDisorder` and data-phase warmup. |
+| **`#33`** | `NoFake MultiDisorder + wsize=1:scale=6` | Pure `MultiDisorder` with pre-connect `wsize=1`, `Window Scale = 6` reply-window clamping. |
+| **`#34`** | `SendEcho x2 + NoFake MultiDisorder` | Two unmodified raw segment duplicates at `seq=0` paired with no-fake `MultiDisorder`. |
+| **`#35`** | `FakedSplit + SeqOvl=384 + TlsRec (MD5, vk.com)` | `FakedSplit` with deep `seqovl=384` TLS decoy overlap, TLS record split, and `TCP MD5`. |
+| **`#36`** | `FakedDisorder + SeqOvl=512 + Md5BadAck + DataPhase` | `FakedDisorder` with `seqovl=512` overlap, `Md5BadAck`, and data-phase warmup. |
+| **`#37`** | `FirstByte (1B PSH=0 + SNI split + DataPhase)` | Initial 1-byte paced delivery + SNI split + data-phase warmup without raw sockets. |
+| **`#38`** | `TcbTeardown + 7-Point MultiDisorder + DataPhase` | Pre-flight `RST + FIN\|ACK` transit state reset combined with 7-point `MultiDisorder`. |
+| **`#39`** | `FakeSplit + PastSeq x2 (gosuslugi.ru)` | `FakeSplit` with dual `PastSeq` window fooling (immune to `TCP MD5` option filters). |
+| **`#40`** | `FakeDisorder + TlsRec + wsize=1:scale=6 + SeqOvl=64` | TLS 1.2 profile: `TlsRec`, `wsize=1:scale=6`, `seqovl=64`, and `Md5BadAck`. |
+| **`#41`** | `IPFrag + BadSum@2x4 + FakeDisorder + DataPhase` | Combined reverse IP fragmentation (`ipfrag`), `BadSum@2×4`, `FakeDisorder`, and data-phase warmup. |
 
 For **UDP / QUIC** and voice datagrams, 6 dedicated recipes are applied automatically (`#0..#5`: `QUIC Initial` decoy bursts, 24-byte pseudo-random `opaque` datagrams with `udplen` padding, `IPv6 HopByHop` headers, and stepped `TTL 2..5`), along with instant `QUIC UDP/443 -> TCP/TLS` fallback via `ICMP Port Unreachable`.
 
@@ -139,40 +153,50 @@ Download the prebuilt package for your platform from **[GitHub Releases](https:/
 
 | Operating System | Architecture | Release Asset | Installation & Launch Notes |
 | :--- | :--- | :--- | :--- |
-| **Windows 10 / 11** | `x86_64` | `tachyon-desync-windows-amd64.exe`<br>`tachyon-desync-windows-amd64.zip` | Standalone `.exe` with embedded `Wintun` driver. For `TUN` mode, run as Administrator (or click the **`UAC`** button in the top bar). |
-| **Linux (Ubuntu / Debian / Mint / Kali)** | `x86_64`<br>`ARM64` | `tachyon-desync_amd64.deb`<br>`tachyon-desync_arm64.deb` | Install via `sudo dpkg -i tachyon-desync_amd64.deb`. Automatically grants `cap_net_admin,cap_net_raw+eip` to `/usr/bin/tachyon-desync` and installs a desktop launcher. |
-| **Linux (Any Distro: Arch, Fedora, NixOS, Alpine, etc.)** | `x86_64`<br>`ARM64` | `tachyon-desync-linux-amd64.tar.gz`<br>`tachyon-desync-linux-arm64.tar.gz` | Extract the binary and grant network capabilities: `sudo setcap cap_net_admin,cap_net_raw+eip ./tachyon-desync` (or run with `sudo ./tachyon-desync`). |
-| **macOS 11+ (Universal: Apple Silicon & Intel)** | `Universal` (`M1–M4` + `x86_64`) | `tachyon-desync-macos-universal.dmg` | Open the `.dmg` and drag **`Tachyon Desync.app`** to `/Applications`. Prompts for administrator privileges via macOS dialog when activating `utun`. |
-| **macOS 11+ (Standalone Binaries)** | `ARM64` (`M1–M4`)<br>`Intel` (`x86_64`) | `tachyon-desync-macos-arm64.tar.gz`<br>`tachyon-desync-macos-amd64.tar.gz` | Standalone native `tachyon-desync` binaries for terminal or script execution. |
+| **Windows 10 / 11** | `x86_64` | `tachyon-desync-windows-amd64.msi`<br>`tachyon-desync-windows-amd64.exe`<br>`tachyon-desync-cli-windows-amd64.exe`<br>`tachyon-desync-windows-amd64.zip` | `.msi` installer (GUI + CLI), standalone GUI `.exe` with embedded `Wintun`, and dedicated console `tachyon-desync-cli`. For `TUN` mode, run as Administrator (or click **`UAC`** in the top bar). |
+| **Linux (Ubuntu / Debian / Mint / Kali)** | `x86_64`<br>`ARM64` | `tachyon-desync_amd64.deb`<br>`tachyon-desync_arm64.deb` | Install via `sudo dpkg -i tachyon-desync_amd64.deb`. Installs `/usr/bin/tachyon-desync` and `/usr/bin/tachyon-desync-cli`, grants `cap_net_admin,cap_net_raw+eip` to both, and adds a desktop launcher. |
+| **Linux (Any Distro / Headless Servers)** | `x86_64`<br>`ARM64` | `tachyon-desync-linux-amd64.tar.gz`<br>`tachyon-desync-linux-arm64.tar.gz`<br>`tachyon-desync-cli-linux-amd64.tar.gz`<br>`tachyon-desync-cli-linux-arm64.tar.gz` | `tachyon-desync-cli-*` builds have zero GUI dependencies (no X11/Wayland/OpenGL) for headless servers and scripts. Grant capabilities: `sudo setcap cap_net_admin,cap_net_raw+eip ./tachyon-desync-cli`. |
+| **macOS 11+ (Universal: Apple Silicon & Intel)** | `Universal` (`M1–M4` + `x86_64`) | `tachyon-desync-macos-universal.dmg` | Open the `.dmg` and drag **`Tachyon Desync.app`** to `/Applications` (includes universal `tachyon-desync` and `tachyon-desync-cli`). |
+| **macOS 11+ (Standalone GUI & CLI Binaries)** | `ARM64` (`M1–M4`)<br>`Intel` (`x86_64`) | `tachyon-desync-macos-arm64.tar.gz`<br>`tachyon-desync-macos-amd64.tar.gz`<br>`tachyon-desync-cli-macos-arm64.tar.gz`<br>`tachyon-desync-cli-macos-amd64.tar.gz` | Standalone native GUI and lightweight CLI binaries for terminal or daemon execution. |
 
-### Command-Line Interface (CLI) & Hotkeys
+### Command-Line Interface (`tachyon-desync-cli`) & Hotkeys
 
-All CLI subcommands automatically attach to the parent console on Windows (`AttachConsole`) and support machine-readable `--json` output:
+For terminal workflows, automation scripts, and headless servers, a standalone **`tachyon-desync-cli`** binary is built with zero GUI dependencies (`--no-default-features`) and native console subsystem on Windows. All subcommands are also available via `tachyon-desync` with `--json` output:
 
 ```bash
-# Help, version, and list of 28 adaptive recipes
-tachyon-desync --help
-tachyon-desync --version --json
-tachyon-desync recipes
+# Help, version, and list of 42 adaptive recipes
+tachyon-desync-cli --help
+tachyon-desync-cli --version --json
+tachyon-desync-cli recipes
 
-# Headless daemon mode with mode/port overrides
-tachyon-desync run --mode tun --port 7897
+# Headless daemon mode with mode/port overrides and adaptive checkpoint
+tachyon-desync-cli run --mode tun --port 7897 --checkpoint adaptive_cp.json
 
-# Per-domain probing, 192 KiB verification, Auto-TTL & diagnostics
-tachyon-desync probe youtube.com --stream-192k --ttl
-tachyon-desync dns bench --apply
-tachyon-desync dns speed
-tachyon-desync doctor
+# Route diagnosis, binary TTL calibration, and advanced probing (PQ / TLS 1.2 / QUIC / 192 KiB)
+tachyon-desync-cli diagnose youtube.com
+tachyon-desync-cli ttl youtube.com --binary
+tachyon-desync-cli probe youtube.com --sweep --192k --pq-hello --ttl
+tachyon-desync-cli probe discord.com --quic
+tachyon-desync-cli dns bench --apply
+tachyon-desync-cli doctor
 
-# Live control of an active GUI/headless instance via Control-IPC
-tachyon-desync status
-tachyon-desync flows
-tachyon-desync pin example.com 14
-tachyon-desync toggle
-tachyon-desync stop --exit
+# Live Control-IPC & offline AdaptiveBrain management
+tachyon-desync-cli status
+tachyon-desync-cli flows
+tachyon-desync-cli domains
+tachyon-desync-cli pin example.com 35
+tachyon-desync-cli unpin example.com
+tachyon-desync-cli unban example.com
+tachyon-desync-cli relearn example.com
+tachyon-desync-cli quic-reset youtube.com
+tachyon-desync-cli lists sync
+tachyon-desync-cli toggle
+tachyon-desync-cli stop --exit
 
-# Export/import state and start minimized to tray
-tachyon-desync config export backup-state.json
+# Signed SHA-256 adaptive checkpoints & config export/import
+tachyon-desync-cli checkpoint export adaptive_cp.json
+tachyon-desync-cli checkpoint import adaptive_cp.json --if-empty
+tachyon-desync-cli config export backup-state.json
 tachyon-desync --minimized
 ```
 
@@ -189,9 +213,12 @@ tachyon-desync --minimized
 Requires **Rust 1.85+** (`2024 Edition`):
 
 ```bash
-# Run unit tests and build the release binary (Windows / Linux / macOS)
-cargo test
+# Run unit tests and build both GUI and CLI release binaries (Windows / Linux / macOS)
+cargo test -- --test-threads=1
 cargo build --release
+
+# Build only the lightweight headless CLI binary without GUI dependencies
+cargo build --release --no-default-features --bin tachyon-desync-cli
 ```
 
 On Linux (Ubuntu / Debian), install the windowing and OpenGL development headers before building:

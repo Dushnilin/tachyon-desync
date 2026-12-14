@@ -298,6 +298,198 @@ enum Timer {
 
 const ACK_DELAY_DEFAULT: Duration = Duration::from_millis(10);
 const CLOSE_DELAY: Duration = Duration::from_millis(10_000);
+/// Minimum initial delay for Zero Window Probes (250 ms).
+const ZWP_MIN_DELAY: Duration = Duration::from_millis(250);
+/// Maximum backoff delay for Zero Window Probes (30 s).
+const ZWP_MAX_DELAY: Duration = Duration::from_secs(30);
+
+const MAX_SACK_BLOCKS: usize = 8;
+
+/// Fixed-size RFC 2018 selective-acknowledgement scoreboard for loss recovery.
+///
+/// Tracks up to 8 sorted, non-overlapping SACKed ranges `(start, end)` with
+/// `start < end` within `[snd_una, snd_nxt]`.
+#[derive(Debug, Clone, Copy)]
+struct ReplaySack {
+    blocks: [(TcpSeqNumber, TcpSeqNumber); MAX_SACK_BLOCKS],
+    len: usize,
+    retx_cursor: Option<TcpSeqNumber>,
+}
+
+impl Default for ReplaySack {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ReplaySack {
+    const fn new() -> Self {
+        Self {
+            blocks: [(TcpSeqNumber(0), TcpSeqNumber(0)); MAX_SACK_BLOCKS],
+            len: 0,
+            retx_cursor: None,
+        }
+    }
+
+    fn clear(&mut self) {
+        self.len = 0;
+        self.retx_cursor = None;
+    }
+
+    #[inline]
+    fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    fn reset_retx_cursor(&mut self) {
+        self.retx_cursor = None;
+    }
+
+    fn highest_sacked(&self) -> Option<TcpSeqNumber> {
+        if self.len == 0 {
+            None
+        } else {
+            Some(self.blocks[self.len - 1].1)
+        }
+    }
+
+    fn record_blocks(
+        &mut self,
+        snd_una: TcpSeqNumber,
+        snd_nxt: TcpSeqNumber,
+        raw_blocks: [Option<(u32, u32)>; 3],
+    ) {
+        for block in raw_blocks.into_iter().flatten() {
+            let mut left = TcpSeqNumber(block.0 as i32);
+            let mut right = TcpSeqNumber(block.1 as i32);
+            if right <= left || right <= snd_una || left >= snd_nxt {
+                continue;
+            }
+            if left < snd_una {
+                left = snd_una;
+            }
+            if right > snd_nxt {
+                right = snd_nxt;
+            }
+            if left >= right {
+                continue;
+            }
+            self.insert_range(left, right);
+        }
+    }
+
+    fn insert_range(&mut self, mut left: TcpSeqNumber, mut right: TcpSeqNumber) {
+        let mut insert_at = 0;
+        while insert_at < self.len && self.blocks[insert_at].1 < left {
+            insert_at += 1;
+        }
+        let mut merge_end = insert_at;
+        while merge_end < self.len && self.blocks[merge_end].0 <= right {
+            left = left.min(self.blocks[merge_end].0);
+            right = right.max(self.blocks[merge_end].1);
+            merge_end += 1;
+        }
+        let merged_count = merge_end - insert_at;
+        if merged_count > 0 {
+            self.blocks[insert_at] = (left, right);
+            if merged_count > 1 {
+                let tail = self.len - merge_end;
+                for i in 0..tail {
+                    self.blocks[insert_at + 1 + i] = self.blocks[merge_end + i];
+                }
+                self.len -= merged_count - 1;
+            }
+        } else if self.len < MAX_SACK_BLOCKS {
+            for i in (insert_at..self.len).rev() {
+                self.blocks[i + 1] = self.blocks[i];
+            }
+            self.blocks[insert_at] = (left, right);
+            self.len += 1;
+        } else if insert_at < MAX_SACK_BLOCKS {
+            for i in (insert_at..MAX_SACK_BLOCKS - 1).rev() {
+                self.blocks[i + 1] = self.blocks[i];
+            }
+            self.blocks[insert_at] = (left, right);
+        }
+    }
+
+    fn advance_una(&mut self, new_una: TcpSeqNumber) {
+        let mut write = 0;
+        for read in 0..self.len {
+            let (mut start, end) = self.blocks[read];
+            if end <= new_una {
+                continue;
+            }
+            if start < new_una {
+                start = new_una;
+            }
+            self.blocks[write] = (start, end);
+            write += 1;
+        }
+        self.len = write;
+        if self.len == 0 {
+            self.retx_cursor = None;
+        } else if let Some(cursor) = self.retx_cursor
+            && cursor < new_una
+        {
+            self.retx_cursor = Some(new_una);
+        }
+    }
+
+    fn next_unsacked_range(
+        &self,
+        from: TcpSeqNumber,
+        limit: TcpSeqNumber,
+    ) -> Option<(TcpSeqNumber, usize)> {
+        if from >= limit {
+            return None;
+        }
+        let mut cursor = from;
+        for &(start, end) in &self.blocks[..self.len] {
+            if end <= cursor {
+                continue;
+            }
+            if start <= cursor {
+                cursor = end;
+                if cursor >= limit {
+                    return None;
+                }
+            } else {
+                let gap_end = start.min(limit);
+                return Some((cursor, gap_end - cursor));
+            }
+        }
+        if cursor < limit {
+            Some((cursor, limit - cursor))
+        } else {
+            None
+        }
+    }
+
+    fn next_hole(
+        &self,
+        snd_una: TcpSeqNumber,
+        min_seq: TcpSeqNumber,
+    ) -> Option<(TcpSeqNumber, usize)> {
+        let high = self.highest_sacked()?;
+        let start = snd_una.max(min_seq);
+        self.next_unsacked_range(start, high)
+    }
+}
+
+/// Copy all queued bytes from `src` into `dst` in FIFO order without allocating.
+fn copy_ring_contents<'a>(src: &SocketBuffer<'a>, dst: &mut SocketBuffer<'a>) {
+    dst.clear();
+    let total = src.len();
+    let mut offset = 0;
+    while offset < total {
+        let chunk = src.get_allocated(offset, total - offset);
+        debug_assert!(!chunk.is_empty());
+        let written = dst.enqueue_slice(chunk);
+        debug_assert_eq!(written, chunk.len());
+        offset += chunk.len();
+    }
+}
 
 impl Timer {
     fn new() -> Timer {
@@ -405,7 +597,7 @@ impl Timer {
 
     fn rewind_zero_window_probe(&mut self, timestamp: Instant) {
         if let Timer::ZeroWindowProbe { mut delay, .. } = *self {
-            delay = (delay * 2).min(Duration::from_millis(RTTE_MAX_RTO as _));
+            delay = (delay * 2).min(ZWP_MAX_DELAY);
             *self = Timer::ZeroWindowProbe {
                 expires_at: timestamp + delay,
                 delay,
@@ -527,6 +719,8 @@ pub struct Socket<'a> {
     pending_fast_retransmit: bool,
     /// RFC 6582 (NewReno) recovery sequence number (`recover`).
     recover_seq: Option<TcpSeqNumber>,
+    /// RFC 2018 selective-acknowledgement scoreboard for peer SACK blocks.
+    sack: ReplaySack,
 
     /// Duration for Delayed ACK. If None no ACKs will be delayed.
     ack_delay: Option<Duration>,
@@ -555,6 +749,12 @@ pub struct Socket<'a> {
     rx_bytes_total: u64,
     /// Total bytes transmitted across this connection's lifetime.
     tx_bytes_total: u64,
+    /// Total cumulative outbound payload bytes acknowledged.
+    tx_acked_bytes: u64,
+    /// Cumulative RTO timeout retransmission events.
+    rto_events: u32,
+    /// Cumulative fast-retransmit trigger events.
+    fast_retransmit_events: u32,
 
     #[cfg(feature = "async")]
     rx_waker: WakerRegistration,
@@ -626,6 +826,7 @@ impl<'a> Socket<'a> {
             local_rx_dup_acks: 0,
             pending_fast_retransmit: false,
             recover_seq: None,
+            sack: ReplaySack::new(),
             ack_delay: Some(ACK_DELAY_DEFAULT),
             ack_delay_timer: AckDelayTimer::Idle,
             challenge_ack_timer: Instant::from_secs(0),
@@ -635,6 +836,9 @@ impl<'a> Socket<'a> {
             auto_tune_max: 0,
             rx_bytes_total: 0,
             tx_bytes_total: 0,
+            tx_acked_bytes: 0,
+            rto_events: 0,
+            fast_retransmit_events: 0,
             congestion_controller: congestion::AnyController::new(),
 
             #[cfg(feature = "async")]
@@ -933,8 +1137,7 @@ impl<'a> Socket<'a> {
 
     fn reset(&mut self) {
         let effective_max = self.rx_buffer.capacity().max(self.auto_tune_max);
-        let rx_cap_log2 =
-            mem::size_of::<usize>() * 8 - effective_max.leading_zeros() as usize;
+        let rx_cap_log2 = mem::size_of::<usize>() * 8 - effective_max.leading_zeros() as usize;
 
         self.state = State::Closed;
         self.timer = Timer::new();
@@ -944,6 +1147,9 @@ impl<'a> Socket<'a> {
         self.rx_buffer.clear();
         self.rx_bytes_total = 0;
         self.tx_bytes_total = 0;
+        self.tx_acked_bytes = 0;
+        self.rto_events = 0;
+        self.fast_retransmit_events = 0;
         self.rx_fin_received = false;
         self.listen_endpoint = IpListenEndpoint::default();
         self.tuple = None;
@@ -960,6 +1166,7 @@ impl<'a> Socket<'a> {
         self.local_rx_dup_acks = 0;
         self.pending_fast_retransmit = false;
         self.recover_seq = None;
+        self.sack.clear();
         self.ack_delay_timer = AckDelayTimer::Idle;
         self.challenge_ack_timer = Instant::from_secs(0);
 
@@ -1267,16 +1474,19 @@ impl<'a> Socket<'a> {
 
     /// Enable per-flow RTT / BDP buffer auto-tuning up to `max_cap` bytes.
     ///
-    /// Must be called before `connect()` or `listen()` so the TCP Window Scale
-    /// shift negotiated in `SYN` / `SYN-ACK` can represent windows up to `max_cap`
-    /// while starting the socket with a small initial buffer (e.g. 64 KiB).
+    /// Must be called before `connect()` or `listen()` (when `State::Closed`) so
+    /// the TCP Window Scale shift negotiated in `SYN` / `SYN-ACK` can represent
+    /// windows up to `max_cap` while starting the socket with a small initial
+    /// buffer (e.g. 64 KiB). Calling it on an open socket updates `auto_tune_max`
+    /// without mutating `remote_win_shift` (RFC 7323).
     pub fn set_auto_tune_max(&mut self, max_cap: usize) {
         let clamped = max_cap.min(1 << 30);
         self.auto_tune_max = clamped;
-        let effective_max = self.rx_buffer.capacity().max(clamped);
-        let rx_cap_log2 =
-            mem::size_of::<usize>() * 8 - effective_max.leading_zeros() as usize;
-        self.remote_win_shift = rx_cap_log2.saturating_sub(16) as u8;
+        if self.state == State::Closed {
+            let effective_max = self.rx_buffer.capacity().max(clamped);
+            let rx_cap_log2 = mem::size_of::<usize>() * 8 - effective_max.leading_zeros() as usize;
+            self.remote_win_shift = rx_cap_log2.saturating_sub(16) as u8;
+        }
     }
 
     /// Return the smoothed RTT in milliseconds, if at least one sample has been measured.
@@ -1293,6 +1503,118 @@ impl<'a> Socket<'a> {
     #[inline]
     pub fn bytes_transferred(&self) -> (u64, u64) {
         (self.rx_bytes_total, self.tx_bytes_total)
+    }
+
+    /// Drain `(rto_events, fast_retransmit_events, tx_acked_bytes)` deltas since last poll.
+    #[inline]
+    pub fn take_retransmit_and_ack_deltas(&mut self) -> (u32, u32, u64) {
+        (
+            mem::take(&mut self.rto_events),
+            mem::take(&mut self.fast_retransmit_events),
+            mem::take(&mut self.tx_acked_bytes),
+        )
+    }
+
+    /// Dynamically shrink the receive and transmit buffers toward `(rx_target, tx_target)`
+    /// while preserving all buffered octets and respecting advertised TCP window invariants.
+    ///
+    /// Transmit buffers shrink whenever queued bytes fit within `tx_target`. Receive buffers
+    /// only shrink when `allow_rx_shrink` is true, out-of-order reassembly is empty, and either
+    /// incoming data is closed (`!self.may_recv()`) or the receive buffer is empty and fully ACKed
+    /// (`remote_last_ack == Some(remote_seq_no)`), updating `remote_last_win` to match the new cap.
+    #[cfg(feature = "alloc")]
+    pub fn shrink_buffers(
+        &mut self,
+        rx_target: usize,
+        tx_target: usize,
+        allow_rx_shrink: bool,
+    ) -> bool {
+        let mut shrunk = false;
+        if self.tx_buffer.capacity() > tx_target
+            && self.tx_buffer.len() <= tx_target
+            && self.tx_buffer.shrink_to(tx_target)
+        {
+            shrunk = true;
+        }
+        if allow_rx_shrink && self.rx_buffer.capacity() > rx_target && self.assembler.is_empty() {
+            let peer_fin_received = matches!(
+                self.state,
+                State::CloseWait
+                    | State::Closing
+                    | State::LastAck
+                    | State::TimeWait
+                    | State::Closed
+            );
+            let rx_ok = if peer_fin_received {
+                self.rx_buffer.len() <= rx_target
+            } else {
+                self.rx_buffer.is_empty() && self.remote_last_ack == Some(self.remote_seq_no)
+            };
+            if rx_ok && self.rx_buffer.shrink_to(rx_target) {
+                let cur_win = self.scaled_window();
+                if self.remote_last_win > cur_win {
+                    self.remote_last_win = cur_win;
+                }
+                shrunk = true;
+            }
+        }
+        shrunk
+    }
+
+    /// Replace the receive ring buffer with `new_buf`, preserving all unread bytes,
+    /// sequence numbers, and the negotiated RFC 7323 window scale.
+    ///
+    /// Returns `Err(new_buf)` without modifying the socket if `new_buf` cannot hold
+    /// all currently queued bytes, exceeds the RFC 7323 1 GiB window ceiling, or
+    /// out-of-order reassembly segments are currently buffered.
+    #[allow(unused_comparisons)]
+    pub fn replace_receive_buffer(
+        &mut self,
+        mut new_buf: SocketBuffer<'a>,
+    ) -> Result<SocketBuffer<'a>, SocketBuffer<'a>> {
+        #[cfg(not(target_pointer_width = "16"))]
+        if new_buf.capacity() > (1 << 30) {
+            return Err(new_buf);
+        }
+        if new_buf.capacity() < self.rx_buffer.len() || !self.assembler.is_empty() {
+            return Err(new_buf);
+        }
+        copy_ring_contents(&self.rx_buffer, &mut new_buf);
+        let old = mem::replace(&mut self.rx_buffer, new_buf);
+        let cur_win = self.scaled_window();
+        if self.remote_last_win > cur_win {
+            self.remote_last_win = cur_win;
+        }
+        Ok(old)
+    }
+
+    /// Replace the transmit ring buffer with `new_buf`, preserving all queued and
+    /// unacknowledged bytes, sequence numbers, and the negotiated RFC 7323 window scale.
+    ///
+    /// Returns `Err(new_buf)` without modifying the socket if `new_buf` cannot hold
+    /// all currently queued bytes.
+    pub fn replace_send_buffer(
+        &mut self,
+        mut new_buf: SocketBuffer<'a>,
+    ) -> Result<SocketBuffer<'a>, SocketBuffer<'a>> {
+        if new_buf.capacity() < self.tx_buffer.len() {
+            return Err(new_buf);
+        }
+        copy_ring_contents(&self.tx_buffer, &mut new_buf);
+        let old = mem::replace(&mut self.tx_buffer, new_buf);
+        #[cfg(feature = "async")]
+        if !self.tx_buffer.is_full() {
+            self.tx_waker.wake();
+        }
+        Ok(old)
+    }
+
+    /// Initial Zero Window Probe delay derived from RTO, clamped to `[250 ms, 30 s]`.
+    #[inline]
+    fn zero_window_probe_delay(&self) -> Duration {
+        self.rtte
+            .retransmission_timeout()
+            .clamp(ZWP_MIN_DELAY, ZWP_MAX_DELAY)
     }
 
     /// Dynamically grow the receive and transmit buffers up to `(rx_cap, tx_cap)`.
@@ -1329,24 +1651,36 @@ impl<'a> Socket<'a> {
             return current_cap;
         }
         // Scale buffer strictly by observed RTT / BDP:
-        // - Low RTT (< 5 ms, e.g. LAN / loopback): cap at 256 KiB (matches 0.1.5 baseline
-        //   RSS while still growing from 64 KiB on active flows).
-        // - Medium RTT (5..40 ms): cap at 512 KiB.
-        // - High RTT (40..100 ms): cap at 1 MiB.
-        // - Long-haul WAN RTT (>= 100 ms): scale up to 2 MiB (`auto_tune_max`).
-        let rtt_ceiling = if !self.rtte.have_measurement || rtt_ms < 5 {
-            256 * 1024
-        } else if rtt_ms < 20 {
-            512 * 1024
+        // - Known low RTT (< 5 ms, e.g. LAN / loopback): cap at 256 KiB (lean RSS on loopback/LAN).
+        // - Medium RTT (5..20 ms): cap at 512 KiB.
+        // - WAN RTT (>= 20 ms) or unknown RTT (e.g. SYN retransmitted): scale by volume up to `auto_tune_max`.
+        let rtt_ceiling = if self.rtte.have_measurement {
+            if rtt_ms < 5 {
+                256 * 1024
+            } else if rtt_ms < 20 {
+                512 * 1024
+            } else {
+                self.auto_tune_max.max(2 * 1024 * 1024)
+            }
         } else {
-            2 * 1024 * 1024
+            self.auto_tune_max
         };
         let bdp_target = if high_rtt {
-            (rtt_ms * 32 * 1024).next_power_of_two()
+            let max_bdp = self
+                .auto_tune_max
+                .max(2 * 1024 * 1024)
+                .min(32 * 1024 * 1024);
+            rtt_ms
+                .saturating_mul(64 * 1024)
+                .min(max_bdp)
+                .next_power_of_two()
         } else {
             0
         };
-        let vol_target = if bytes_total >= 1024 * 1024 {
+        let unknown_wan = !self.rtte.have_measurement;
+        let vol_target = if bytes_total >= 2 * 1024 * 1024 && (rtt_ms >= 20 || unknown_wan) {
+            4 * 1024 * 1024
+        } else if bytes_total >= 1024 * 1024 {
             2 * 1024 * 1024
         } else if bytes_total >= 512 * 1024 {
             1024 * 1024
@@ -1355,15 +1689,12 @@ impl<'a> Socket<'a> {
         } else {
             256 * 1024
         };
-        let step_cap = if high_rtt {
+        let step_cap = if high_rtt || unknown_wan {
             rtt_ceiling
         } else {
             current_cap.saturating_mul(8)
         };
-        let desired = bdp_target
-            .max(vol_target)
-            .min(rtt_ceiling)
-            .min(step_cap);
+        let desired = bdp_target.max(vol_target).min(rtt_ceiling).min(step_cap);
         desired.clamp(current_cap, self.auto_tune_max)
     }
 
@@ -1407,7 +1738,10 @@ impl<'a> Socket<'a> {
             // if remote win is zero and we go from having no data to some data pending to
             // send, start the zero window probe timer.
             if self.remote_win_len == 0 && self.timer.is_idle() {
-                let delay = self.rtte.retransmission_timeout();
+                let delay = self
+                    .rtte
+                    .retransmission_timeout()
+                    .clamp(ZWP_MIN_DELAY, ZWP_MAX_DELAY);
                 tcp_trace!("starting zero-window-probe timer for t+{}", delay);
 
                 // We don't have access to the current time here, so use Instant::ZERO instead.
@@ -2247,6 +2581,7 @@ impl<'a> Socket<'a> {
             .set_remote_window(new_remote_win_len);
 
         if ack_len > 0 {
+            self.tx_acked_bytes = self.tx_acked_bytes.saturating_add(ack_len as u64);
             // Dequeue acknowledged octets.
             debug_assert!(self.tx_buffer.len() >= ack_len);
             tcp_trace!(
@@ -2262,6 +2597,17 @@ impl<'a> Socket<'a> {
         }
 
         if let Some(ack_number) = repr.ack_number {
+            if ack_len > 0 || ack_number > self.local_seq_no {
+                self.sack.advance_una(ack_number);
+            }
+            if self.remote_has_sack {
+                self.sack.record_blocks(
+                    ack_number,
+                    self.remote_last_seq.max(ack_number),
+                    repr.sack_ranges,
+                );
+            }
+
             // TODO: When flow control is implemented,
             // refractor the following block within that implementation
 
@@ -2290,6 +2636,7 @@ impl<'a> Socket<'a> {
                     );
 
                     if self.local_rx_dup_acks == 3 {
+                        self.sack.reset_retx_cursor();
                         self.timer.set_for_fast_retransmit();
                         net_debug!("started fast retransmit");
                         if self.recover_seq.is_none_or(|rec| self.local_seq_no >= rec) {
@@ -2307,8 +2654,29 @@ impl<'a> Socket<'a> {
                             self.remote_mss,
                             in_flight,
                         );
+                        if self.local_rx_dup_acks > 3
+                            && self.recover_seq.is_some()
+                            && !self.sack.is_empty()
+                            && !self.pending_fast_retransmit
+                        {
+                            let cursor =
+                                self.sack.retx_cursor.unwrap_or(ack_number).max(ack_number);
+                            if self.sack.next_hole(ack_number, cursor).is_some() {
+                                self.timer.set_for_fast_retransmit();
+                            }
+                        }
                     }
                 }
+
+                // Reverse-direction data carrying the same ACK is neither a duplicate
+                // ACK (RFC 5681 §2) nor forward progress on our send stream; keep
+                // `local_rx_dup_acks` intact so full-duplex transfers can still fast-retransmit.
+                Some(last_rx_ack)
+                    if !repr.payload.is_empty()
+                        && last_rx_ack == ack_number
+                        && ack_len == 0
+                        && ack_number < self.remote_last_seq
+                        && !is_window_update => {}
 
                 // No duplicate ACK means we reset the duplicate ACK count
                 // and notify the congestion controller of the fresh ACK
@@ -2329,6 +2697,7 @@ impl<'a> Socket<'a> {
                             // RFC 6582 §3.2 (NewReno): partial ACK during fast recovery —
                             // retransmit the next unacknowledged segment immediately instead
                             // of waiting for an RTO, and remain in fast recovery.
+                            self.sack.reset_retx_cursor();
                             self.timer.set_for_fast_retransmit();
                             self.congestion_controller.inner_mut().on_dup_ack(
                                 cx.now(),
@@ -2337,6 +2706,7 @@ impl<'a> Socket<'a> {
                             );
                         } else {
                             self.recover_seq = None;
+                            self.sack.reset_retx_cursor();
                             self.congestion_controller.inner_mut().on_ack(
                                 cx.now(),
                                 ack_len,
@@ -2369,9 +2739,10 @@ impl<'a> Socket<'a> {
             }
         }
 
-        // Sample RTT from echo replies or incoming data segments when the socket
-        // is primarily a receiver (so srtt is populated even when tx_buffer is idle).
-        if !self.rtte.have_measurement && (!repr.payload.is_empty() || repr.control == TcpControl::Syn) {
+        // Sample RTT only from SYN handshake fallback (not inter-packet arrival gaps on
+        // payload segments, which would poison `srtt` to ~1ms on bulk WAN downloads when SYN
+        // was retransmitted).
+        if !self.rtte.have_measurement && repr.control == TcpControl::Syn {
             if let Some(prev_ts) = prev_remote_ts {
                 let delta_ms = (cx.now() - prev_ts).total_millis() as u32;
                 if (1..=2000).contains(&delta_ms) {
@@ -2380,22 +2751,26 @@ impl<'a> Socket<'a> {
             }
         }
         #[cfg(feature = "alloc")]
-        if self.rtte.have_measurement
-            && self.rtte.srtt >= 10
-            && !repr.payload.is_empty()
+        if !repr.payload.is_empty()
             && self.auto_tune_max > self.rx_buffer.capacity()
             && self.assembler.is_empty()
         {
-            let target = self.auto_tune_target(
-                self.rx_bytes_total
-                    .saturating_add((self.rx_buffer.len() + repr.payload.len()) as u64),
-                self.rx_buffer.capacity(),
-                self.rx_buffer.len().saturating_add(repr.payload.len()),
-            );
-            if target > self.rx_buffer.capacity() {
-                let max_shift_cap = (u16::MAX as usize) << self.remote_win_shift;
-                let clamped = target.min(max_shift_cap.max(self.rx_buffer.capacity()));
-                self.rx_buffer.grow_to(clamped);
+            let rx_total_after = self
+                .rx_bytes_total
+                .saturating_add((self.rx_buffer.len() + repr.payload.len()) as u64);
+            let allow_rx_grow = (self.rtte.have_measurement && self.rtte.srtt >= 10)
+                || (!self.rtte.have_measurement && rx_total_after >= 128 * 1024);
+            if allow_rx_grow {
+                let target = self.auto_tune_target(
+                    rx_total_after,
+                    self.rx_buffer.capacity(),
+                    self.rx_buffer.len().saturating_add(repr.payload.len()),
+                );
+                if target > self.rx_buffer.capacity() {
+                    let max_shift_cap = (u16::MAX as usize) << self.remote_win_shift;
+                    let clamped = target.min(max_shift_cap.max(self.rx_buffer.capacity()));
+                    self.rx_buffer.grow_to(clamped);
+                }
             }
         }
 
@@ -2433,7 +2808,7 @@ impl<'a> Socket<'a> {
             && !self.tx_buffer.is_empty()
             && (self.timer.is_idle() || ack_len > 0)
         {
-            let delay = self.rtte.retransmission_timeout();
+            let delay = self.zero_window_probe_delay();
             tcp_trace!("starting zero-window-probe timer for t+{}", delay);
             self.timer.set_for_zero_window_probe(cx.now(), delay);
         }
@@ -2578,7 +2953,14 @@ impl<'a> Socket<'a> {
 
         // Max amount of octets we can send.
         let capped_send_seq = if max_send_seq >= self.remote_last_seq {
-            max_send_seq - self.remote_last_seq
+            if !self.sack.is_empty() {
+                self.sack
+                    .next_unsacked_range(self.remote_last_seq, max_send_seq)
+                    .map(|(_, len)| len)
+                    .unwrap_or(0)
+            } else {
+                max_send_seq - self.remote_last_seq
+            }
         } else {
             0
         };
@@ -2732,12 +3114,19 @@ impl<'a> Socket<'a> {
                 self.congestion_controller
                     .inner_mut()
                     .on_rto(cx.now(), in_flight);
+                self.rto_events = self.rto_events.wrapping_add(1);
 
                 // Rewind "last sequence number sent", as if we never
-                // had sent them. This will cause all data in the queue
-                // to be sent again.
+                // had sent them. This will cause unsacked data in the queue
+                // to be sent again; on repeated RTO clear SACK state in case
+                // the peer reneged previously SACKed segments.
                 self.remote_last_seq = self.local_seq_no;
                 self.recover_seq = None;
+                if self.rtte.rto_count >= 1 {
+                    self.sack.clear();
+                } else {
+                    self.sack.reset_retx_cursor();
+                }
 
                 // Inform RTTE, so that it can can handle RTO backoff
                 self.rtte.on_rto();
@@ -2750,6 +3139,7 @@ impl<'a> Socket<'a> {
                 self.congestion_controller
                     .inner_mut()
                     .on_loss(cx.now(), in_flight);
+                self.fast_retransmit_events = self.fast_retransmit_events.wrapping_add(1);
 
                 self.pending_fast_retransmit = true;
             }
@@ -2884,13 +3274,31 @@ impl<'a> Socket<'a> {
                 let effective_mss = local_mss.min(self.remote_mss).saturating_sub(options_len);
 
                 let offset = if self.pending_fast_retransmit {
-                    let size = effective_mss.min(self.tx_buffer.len());
-                    repr.seq_number = self.local_seq_no;
-                    repr.payload = self.tx_buffer.get_allocated(0, size);
+                    let (retx_seq, max_hole_len) = if !self.sack.is_empty() {
+                        let cursor = self
+                            .sack
+                            .retx_cursor
+                            .unwrap_or(self.local_seq_no)
+                            .max(self.local_seq_no);
+                        self.sack
+                            .next_hole(self.local_seq_no, cursor)
+                            .or_else(|| self.sack.next_hole(self.local_seq_no, self.local_seq_no))
+                            .unwrap_or((self.local_seq_no, self.tx_buffer.len()))
+                    } else {
+                        (self.local_seq_no, self.tx_buffer.len())
+                    };
+                    let retx_offset = retx_seq - self.local_seq_no;
+                    let avail = self.tx_buffer.len().saturating_sub(retx_offset);
+                    let size = effective_mss.min(max_hole_len).min(avail);
+                    repr.seq_number = retx_seq;
+                    repr.payload = self.tx_buffer.get_allocated(retx_offset, size);
+                    if !self.sack.is_empty() && !repr.payload.is_empty() {
+                        self.sack.retx_cursor = Some(retx_seq + repr.payload.len());
+                    }
 
                     self.pending_fast_retransmit = false;
 
-                    0
+                    retx_offset
                 } else {
                     // Right edge of window, ie the max sequence number we're allowed to send.
                     let win_right_edge = self.local_seq_no + self.remote_win_len;
@@ -2946,6 +3354,21 @@ impl<'a> Socket<'a> {
                         .unwrap_or(effective_mss)
                     };
 
+                    let (send_seq, unsacked_cap) = if !is_zero_window_probe && !self.sack.is_empty()
+                    {
+                        let max_seq = self.local_seq_no + self.tx_buffer.len();
+                        let win_end = (self.remote_last_seq + win_limit).min(max_seq);
+                        if let Some((seq, len)) =
+                            self.sack.next_unsacked_range(self.remote_last_seq, win_end)
+                        {
+                            (seq, len)
+                        } else {
+                            (self.remote_last_seq, 0)
+                        }
+                    } else {
+                        (self.remote_last_seq, win_limit)
+                    };
+
                     let size = if is_zero_window_probe {
                         // Zero-window probes are exempt from the congestion window: they
                         // are sent precisely when normal transmission is impossible, and
@@ -2954,10 +3377,18 @@ impl<'a> Socket<'a> {
                         // the remote got lost.
                         win_limit.min(device_limit)
                     } else {
-                        win_limit.min(device_limit).min(self.cwnd_remaining())
+                        unsacked_cap
+                            .min(win_limit)
+                            .min(device_limit)
+                            .min(self.cwnd_remaining())
                     };
 
-                    let offset = self.flight_size();
+                    let offset = if size > 0 {
+                        repr.seq_number = send_seq;
+                        send_seq - self.local_seq_no
+                    } else {
+                        self.flight_size()
+                    };
                     repr.payload = self.tx_buffer.get_allocated(offset, size);
 
                     #[cfg(feature = "segmentation-offload")]
@@ -7317,10 +7748,10 @@ mod test {
 
         assert_eq!(s.local_rx_dup_acks, 2, "duplicate ACK counter is not set");
 
-        // This packet has content, hence should not be detected
-        // as a duplicate ACK and should reset the duplicate ACK count
+        // Piggybacked reverse-direction data with the same ACK preserves local_rx_dup_acks.
         send!(
             s,
+            time 1010,
             TcpRepr {
                 seq_number: REMOTE_SEQ + 1,
                 ack_number: Some(LOCAL_SEQ + 1),
@@ -7331,6 +7762,7 @@ mod test {
 
         recv!(
             s,
+            time 1010,
             [TcpRepr {
                 seq_number: LOCAL_SEQ + 1 + 3,
                 ack_number: Some(REMOTE_SEQ + 1 + 6),
@@ -7340,8 +7772,47 @@ mod test {
         );
 
         assert_eq!(
+            s.local_rx_dup_acks, 2,
+            "piggybacked data must neither increment nor reset duplicate ACK counter"
+        );
+
+        // Third pure duplicate ACK triggers fast retransmit without waiting for RTO.
+        send!(
+            s,
+            time 1020,
+            TcpRepr {
+                seq_number: REMOTE_SEQ + 1 + 6,
+                ack_number: Some(LOCAL_SEQ + 1),
+                ..SEND_TEMPL
+            }
+        );
+        assert_eq!(s.local_rx_dup_acks, 3);
+
+        recv!(
+            s,
+            time 1100,
+            [TcpRepr {
+                seq_number: LOCAL_SEQ + 1,
+                ack_number: Some(REMOTE_SEQ + 1 + 6),
+                window_len: 58,
+                payload: &b"abc"[..],
+                ..RECV_TEMPL
+            }]
+        );
+
+        // A fresh ACK advances local_rx_last_ack and resets duplicate ACK count.
+        send!(
+            s,
+            time 1110,
+            TcpRepr {
+                seq_number: REMOTE_SEQ + 1 + 6,
+                ack_number: Some(LOCAL_SEQ + 1 + 3),
+                ..SEND_TEMPL
+            }
+        );
+        assert_eq!(
             s.local_rx_dup_acks, 0,
-            "duplicate ACK counter is not reset when receiving data"
+            "fresh ACK must reset duplicate ACK counter"
         );
     }
 
@@ -10129,5 +10600,594 @@ mod test {
         s.send_slice(b"def").unwrap();
         recv_nothing!(s);
         assert_eq!(s.state, State::Closed);
+    }
+
+    #[test]
+    fn test_fast_retransmit_duplex_interleaved_data() {
+        let mut s = socket_established();
+        s.remote_mss = 3;
+
+        send!(
+            s,
+            time 0,
+            TcpRepr {
+                seq_number: REMOTE_SEQ + 1,
+                ack_number: Some(LOCAL_SEQ + 1),
+                ..SEND_TEMPL
+            }
+        );
+
+        s.send_slice(b"aaaBBBcccDDD").unwrap();
+        recv!(
+            s,
+            time 1000,
+            Ok(TcpRepr {
+                seq_number: LOCAL_SEQ + 1,
+                ack_number: Some(REMOTE_SEQ + 1),
+                payload: &b"aaa"[..],
+                ..RECV_TEMPL
+            })
+        );
+        recv!(
+            s,
+            time 1005,
+            Ok(TcpRepr {
+                seq_number: LOCAL_SEQ + 4,
+                ack_number: Some(REMOTE_SEQ + 1),
+                payload: &b"BBB"[..],
+                ..RECV_TEMPL
+            })
+        );
+        recv!(
+            s,
+            time 1010,
+            Ok(TcpRepr {
+                seq_number: LOCAL_SEQ + 7,
+                ack_number: Some(REMOTE_SEQ + 1),
+                payload: &b"ccc"[..],
+                ..RECV_TEMPL
+            })
+        );
+        recv!(
+            s,
+            time 1015,
+            Ok(TcpRepr {
+                seq_number: LOCAL_SEQ + 10,
+                ack_number: Some(REMOTE_SEQ + 1),
+                payload: &b"DDD"[..],
+                ..RECV_TEMPL
+            })
+        );
+
+        // 1st pure dup-ACK
+        send!(
+            s,
+            time 1050,
+            TcpRepr {
+                seq_number: REMOTE_SEQ + 1,
+                ack_number: Some(LOCAL_SEQ + 1),
+                ..SEND_TEMPL
+            }
+        );
+        assert_eq!(s.local_rx_dup_acks, 1);
+
+        // Interleaved reverse data carrying same ACK must preserve count == 1
+        send!(
+            s,
+            time 1052,
+            TcpRepr {
+                seq_number: REMOTE_SEQ + 1,
+                ack_number: Some(LOCAL_SEQ + 1),
+                payload: &b"111111"[..],
+                ..SEND_TEMPL
+            }
+        );
+        recv!(
+            s,
+            time 1052,
+            [TcpRepr {
+                seq_number: LOCAL_SEQ + 13,
+                ack_number: Some(REMOTE_SEQ + 7),
+                window_len: 58,
+                ..RECV_TEMPL
+            }]
+        );
+        assert_eq!(s.local_rx_dup_acks, 1);
+
+        // 2nd pure dup-ACK
+        send!(
+            s,
+            time 1055,
+            TcpRepr {
+                seq_number: REMOTE_SEQ + 7,
+                ack_number: Some(LOCAL_SEQ + 1),
+                ..SEND_TEMPL
+            }
+        );
+        assert_eq!(s.local_rx_dup_acks, 2);
+
+        // Another reverse data burst carrying same ACK must preserve count == 2
+        send!(
+            s,
+            time 1057,
+            TcpRepr {
+                seq_number: REMOTE_SEQ + 7,
+                ack_number: Some(LOCAL_SEQ + 1),
+                payload: &b"222222"[..],
+                ..SEND_TEMPL
+            }
+        );
+        recv!(
+            s,
+            time 1057,
+            [TcpRepr {
+                seq_number: LOCAL_SEQ + 13,
+                ack_number: Some(REMOTE_SEQ + 13),
+                window_len: 52,
+                ..RECV_TEMPL
+            }]
+        );
+        assert_eq!(s.local_rx_dup_acks, 2);
+
+        // 3rd pure dup-ACK triggers fast retransmit well before RTO (~2000ms)
+        send!(
+            s,
+            time 1060,
+            TcpRepr {
+                seq_number: REMOTE_SEQ + 13,
+                ack_number: Some(LOCAL_SEQ + 1),
+                ..SEND_TEMPL
+            }
+        );
+        assert_eq!(s.local_rx_dup_acks, 3);
+
+        recv!(
+            s,
+            time 1100,
+            [TcpRepr {
+                seq_number: LOCAL_SEQ + 1,
+                ack_number: Some(REMOTE_SEQ + 13),
+                window_len: 52,
+                payload: &b"aaa"[..],
+                ..RECV_TEMPL
+            }]
+        );
+    }
+
+    #[test]
+    fn test_set_auto_tune_max_preserves_remote_win_shift_when_not_closed() {
+        // 1) Closed -> Listen: set_auto_tune_max before listen() configures shift,
+        //    and calling set_auto_tune_max after listen() must not mutate it.
+        let mut s = socket_with_buffer_sizes(64 * 1024, 64 * 1024);
+        assert_eq!(s.state, State::Closed);
+        s.set_auto_tune_max(4 * 1024 * 1024);
+        assert_eq!(s.remote_win_shift, 7);
+        s.listen(LOCAL_END).unwrap();
+        assert_eq!(s.state, State::Listen);
+        assert_eq!(s.remote_win_shift, 7);
+        s.set_auto_tune_max(256 * 1024);
+        assert_eq!(s.auto_tune_max, 256 * 1024);
+        assert_eq!(s.remote_win_shift, 7);
+
+        // 2) Closed -> SynSent (connect): shift stays fixed after connect().
+        let mut c = socket_with_buffer_sizes(64 * 1024, 64 * 1024);
+        c.set_auto_tune_max(4 * 1024 * 1024);
+        assert_eq!(c.remote_win_shift, 7);
+        c.socket.connect(&mut c.cx, REMOTE_END, LOCAL_END).unwrap();
+        assert_eq!(c.state, State::SynSent);
+        assert_eq!(c.remote_win_shift, 7);
+        c.set_auto_tune_max(128 * 1024);
+        assert_eq!(c.auto_tune_max, 128 * 1024);
+        assert_eq!(c.remote_win_shift, 7);
+
+        // 3) Established with Window Scale negotiated: fluctuating auto_tune_max
+        //    up and down must never mutate remote_win_shift.
+        let mut est = socket_established();
+        est.remote_win_scale = Some(4);
+        est.remote_win_shift = 7;
+        est.set_auto_tune_max(128 * 1024);
+        assert_eq!(est.remote_win_shift, 7);
+        est.set_auto_tune_max(16 * 1024 * 1024);
+        assert_eq!(est.remote_win_shift, 7);
+
+        // 4) Established without Window Scale (remote_win_scale == None):
+        //    remote_win_shift == 0 must never be overwritten.
+        let mut no_ws = socket_listen();
+        no_ws.set_auto_tune_max(4 * 1024 * 1024);
+        send!(
+            no_ws,
+            TcpRepr {
+                control: TcpControl::Syn,
+                seq_number: REMOTE_SEQ,
+                ack_number: None,
+                window_scale: None,
+                ..SEND_TEMPL
+            }
+        );
+        assert_eq!(no_ws.remote_win_scale, None);
+        assert_eq!(no_ws.remote_win_shift, 0);
+        no_ws.state = State::Established;
+        no_ws.set_auto_tune_max(4 * 1024 * 1024);
+        assert_eq!(no_ws.remote_win_shift, 0);
+        no_ws.set_auto_tune_max(64 * 1024);
+        assert_eq!(no_ws.remote_win_shift, 0);
+    }
+
+    #[test]
+    fn test_replace_receive_buffer_preserves_bytes_and_window_scale() {
+        let mut s = socket_established_with_buffer_sizes(64, 256);
+        s.remote_win_scale = Some(5);
+        s.remote_win_shift = 6;
+        s.remote_last_win = s.scaled_window();
+        assert_eq!(s.remote_last_win, 4);
+
+        let part1: Vec<u8> = (0u8..192u8).collect();
+        let part2: Vec<u8> = (192u8..=255u8).chain(0u8..64u8).collect();
+        assert_eq!(part2.len(), 128);
+
+        // Receive 192 bytes, dequeue 128, then receive 128 more so the 256-byte ring wraps.
+        send!(
+            s,
+            TcpRepr {
+                seq_number: REMOTE_SEQ + 1,
+                ack_number: Some(LOCAL_SEQ + 1),
+                payload: &part1,
+                ..SEND_TEMPL
+            }
+        );
+        let mut head = [0u8; 128];
+        assert_eq!(s.recv_slice(&mut head), Ok(128));
+        assert_eq!(&head[..], &part1[..128]);
+
+        // Refresh advertised window after dequeue (192 bytes free -> scaled window 3).
+        s.remote_last_ack = Some(REMOTE_SEQ + 1 + 192);
+        s.remote_last_win = s.scaled_window();
+        assert_eq!(s.remote_last_win, 3);
+        send!(
+            s,
+            TcpRepr {
+                seq_number: REMOTE_SEQ + 1 + 192,
+                ack_number: Some(LOCAL_SEQ + 1),
+                payload: &part2,
+                ..SEND_TEMPL
+            }
+        );
+        // Queued unread bytes: 64 tail of part1 + 128 of part2 = 192 bytes across wraparound.
+        assert_eq!(s.recv_queue(), 192);
+        let expected_seq = s.remote_seq_no;
+
+        // Undersized replacement must be rejected without dropping or mutating bytes.
+        let small = SocketBuffer::new(vec![0u8; 191]);
+        let rejected = s.replace_receive_buffer(small).unwrap_err();
+        assert_eq!(rejected.capacity(), 191);
+        assert_eq!(s.recv_capacity(), 256);
+        assert_eq!(s.recv_queue(), 192);
+
+        // Grow to 1024 bytes: preserves wrapped bytes, sequence numbers, and window scale.
+        let old = s
+            .replace_receive_buffer(SocketBuffer::new(vec![0u8; 1024]))
+            .expect("grow receive buffer");
+        assert_eq!(old.capacity(), 256);
+        assert_eq!(s.recv_capacity(), 1024);
+        assert_eq!(s.recv_queue(), 192);
+        assert_eq!(s.remote_win_scale, Some(5));
+        assert_eq!(s.remote_win_shift, 6);
+        assert_eq!(s.remote_seq_no, expected_seq);
+
+        // Shrink back to 256 bytes while 192 bytes remain queued.
+        let old_big = s
+            .replace_receive_buffer(SocketBuffer::new(vec![0u8; 256]))
+            .expect("shrink receive buffer");
+        assert_eq!(old_big.capacity(), 1024);
+        assert_eq!(s.recv_capacity(), 256);
+        assert!(s.remote_last_win <= s.scaled_window());
+
+        let mut expected_all = Vec::with_capacity(192);
+        expected_all.extend_from_slice(&part1[128..]);
+        expected_all.extend_from_slice(&part2);
+
+        let mut drained = [0u8; 192];
+        assert_eq!(s.recv_slice(&mut drained), Ok(192));
+        assert_eq!(&drained[..], &expected_all[..]);
+        assert_eq!(s.remote_win_scale, Some(5));
+        assert_eq!(s.remote_win_shift, 6);
+    }
+
+    #[test]
+    fn test_replace_send_buffer_preserves_bytes_and_rejects_undersized() {
+        let mut s = socket_established_with_buffer_sizes(16, 64 << 7);
+        s.remote_win_scale = Some(4);
+        s.remote_win_shift = 7;
+        s.remote_last_win = s.scaled_window();
+        s.remote_mss = 100;
+
+        // Enqueue 12 bytes, transmit and ACK 8 bytes so read_at advances past 0,
+        // then enqueue 10 more bytes so tx_buffer wraps around with both
+        // unacknowledged and unsent bytes.
+        assert_eq!(s.send_slice(b"0123456789ab"), Ok(12));
+        recv!(
+            s,
+            time 10,
+            [TcpRepr {
+                seq_number: LOCAL_SEQ + 1,
+                ack_number: Some(REMOTE_SEQ + 1),
+                payload: b"0123456789ab",
+                ..RECV_TEMPL
+            }]
+        );
+        send!(
+            s,
+            time 20,
+            TcpRepr {
+                seq_number: REMOTE_SEQ + 1,
+                ack_number: Some(LOCAL_SEQ + 1 + 8),
+                ..SEND_TEMPL
+            }
+        );
+        assert_eq!(s.send_slice(b"cdefghijkl"), Ok(10));
+        assert_eq!(s.send_queue(), 14);
+        let expected_local_seq = s.local_seq_no;
+        let expected_remote_last_seq = s.remote_last_seq;
+
+        // Undersized replacement must fail cleanly without dropping bytes.
+        let rejected = s
+            .replace_send_buffer(SocketBuffer::new(vec![0u8; 13]))
+            .unwrap_err();
+        assert_eq!(rejected.capacity(), 13);
+        assert_eq!(s.send_capacity(), 16);
+        assert_eq!(s.send_queue(), 14);
+
+        // Grow to 256 bytes and then shrink to 32 bytes; all bytes and seqs stay intact.
+        let old = s
+            .replace_send_buffer(SocketBuffer::new(vec![0u8; 256]))
+            .expect("grow send buffer");
+        assert_eq!(old.capacity(), 16);
+        assert_eq!(s.send_capacity(), 256);
+        assert_eq!(s.send_queue(), 14);
+        assert_eq!(s.local_seq_no, expected_local_seq);
+        assert_eq!(s.remote_last_seq, expected_remote_last_seq);
+        assert_eq!(s.remote_win_scale, Some(4));
+        assert_eq!(s.remote_win_shift, 7);
+
+        let old_big = s
+            .replace_send_buffer(SocketBuffer::new(vec![0u8; 32]))
+            .expect("shrink send buffer");
+        assert_eq!(old_big.capacity(), 256);
+        assert_eq!(s.send_capacity(), 32);
+
+        // Unsent tail ("cdefghijkl") is transmitted next in exact order.
+        recv!(
+            s,
+            time 30,
+            [TcpRepr {
+                seq_number: LOCAL_SEQ + 1 + 12,
+                ack_number: Some(REMOTE_SEQ + 1),
+                payload: b"cdefghijkl",
+                ..RECV_TEMPL
+            }]
+        );
+        // Full ACK drains all 14 remaining bytes (4 unacked + 10 newly sent).
+        send!(
+            s,
+            time 40,
+            TcpRepr {
+                seq_number: REMOTE_SEQ + 1,
+                ack_number: Some(LOCAL_SEQ + 1 + 22),
+                ..SEND_TEMPL
+            }
+        );
+        assert_eq!(s.send_queue(), 0);
+    }
+
+    #[test]
+    fn test_adaptive_zero_window_probe_delay_backoff_and_reset() {
+        let mut s = socket_established();
+        // Sample a fast 10ms RTT (RTO = 200ms < 250ms floor -> ZWP must start at 250ms).
+        s.rtte.sample(10);
+        assert_eq!(s.zero_window_probe_delay(), Duration::from_millis(250));
+
+        s.send_slice(b"abcdef").unwrap();
+        send!(
+            s,
+            time 0,
+            TcpRepr {
+                seq_number: REMOTE_SEQ + 1,
+                ack_number: Some(LOCAL_SEQ + 1),
+                window_len: 0,
+                ..SEND_TEMPL
+            }
+        );
+        assert!(s.timer.is_zero_window_probe());
+
+        // 1st probe at 250ms, 2nd at 250 + 500 = 750ms, 3rd at 750 + 1000 = 1750ms.
+        recv_nothing!(s, time 249);
+        recv!(
+            s,
+            time 250,
+            [TcpRepr {
+                seq_number: LOCAL_SEQ + 1,
+                ack_number: Some(REMOTE_SEQ + 1),
+                payload: &b"a"[..],
+                ..RECV_TEMPL
+            }]
+        );
+        recv_nothing!(s, time 749);
+        recv!(
+            s,
+            time 750,
+            [TcpRepr {
+                seq_number: LOCAL_SEQ + 1,
+                ack_number: Some(REMOTE_SEQ + 1),
+                payload: &b"a"[..],
+                ..RECV_TEMPL
+            }]
+        );
+
+        // Advance exponential backoff until it hits the 30s ceiling.
+        let mut now_ms = 750i64;
+        for expected_delay_ms in [1000i64, 2000, 4000, 8000, 16000, 30000, 30000] {
+            now_ms += expected_delay_ms;
+            recv_nothing!(s, time now_ms - 1);
+            recv!(
+                s,
+                time now_ms,
+                [TcpRepr {
+                    seq_number: LOCAL_SEQ + 1,
+                    ack_number: Some(REMOTE_SEQ + 1),
+                    payload: &b"a"[..],
+                    ..RECV_TEMPL
+                }]
+            );
+        }
+
+        // Window opens -> stops ZWP; closing window again resets initial delay to 250ms.
+        send!(
+            s,
+            time now_ms + 10,
+            TcpRepr {
+                seq_number: REMOTE_SEQ + 1,
+                ack_number: Some(LOCAL_SEQ + 1),
+                window_len: 4,
+                ..SEND_TEMPL
+            }
+        );
+        assert!(!s.timer.is_zero_window_probe());
+
+        send!(
+            s,
+            time now_ms + 20,
+            TcpRepr {
+                seq_number: REMOTE_SEQ + 1,
+                ack_number: Some(LOCAL_SEQ + 1),
+                window_len: 0,
+                ..SEND_TEMPL
+            }
+        );
+        assert!(s.timer.is_zero_window_probe());
+        recv_nothing!(s, time now_ms + 20 + 249);
+        recv!(
+            s,
+            time now_ms + 20 + 250,
+            [TcpRepr {
+                seq_number: LOCAL_SEQ + 1,
+                ack_number: Some(REMOTE_SEQ + 1),
+                payload: &b"a"[..],
+                ..RECV_TEMPL
+            }]
+        );
+    }
+
+    #[test]
+    fn test_sack_loss_recovery_skips_sacked_segments() {
+        let mut s = socket_established();
+        s.remote_has_sack = true;
+        s.remote_mss = 3;
+
+        send!(
+            s,
+            time 0,
+            TcpRepr {
+                seq_number: REMOTE_SEQ + 1,
+                ack_number: Some(LOCAL_SEQ + 1),
+                ..SEND_TEMPL
+            }
+        );
+
+        s.send_slice(b"aaaBBBcccDDD").unwrap();
+        for (i, chunk) in [b"aaa", b"BBB", b"ccc", b"DDD"].iter().enumerate() {
+            recv!(
+                s,
+                time 100 + (i as i64) * 5,
+                Ok(TcpRepr {
+                    seq_number: LOCAL_SEQ + 1 + i * 3,
+                    ack_number: Some(REMOTE_SEQ + 1),
+                    payload: &chunk[..],
+                    ..RECV_TEMPL
+                })
+            );
+        }
+
+        // Peer received BBB (seq +4..+7) and DDD (seq +10..+13), lost aaa and ccc.
+        let sack_bbb = ((LOCAL_SEQ + 4).0 as u32, (LOCAL_SEQ + 7).0 as u32);
+        let sack_ddd = ((LOCAL_SEQ + 10).0 as u32, (LOCAL_SEQ + 13).0 as u32);
+
+        // 3 dup-ACKs trigger fast retransmit of first hole (aaa).
+        for step in 0..3 {
+            send!(
+                s,
+                time 150 + step * 5,
+                TcpRepr {
+                    seq_number: REMOTE_SEQ + 1,
+                    ack_number: Some(LOCAL_SEQ + 1),
+                    sack_ranges: [Some(sack_bbb), Some(sack_ddd), None],
+                    ..SEND_TEMPL
+                }
+            );
+        }
+        recv!(
+            s,
+            time 170,
+            [TcpRepr {
+                seq_number: LOCAL_SEQ + 1,
+                ack_number: Some(REMOTE_SEQ + 1),
+                payload: &b"aaa"[..],
+                ..RECV_TEMPL
+            }]
+        );
+
+        // 4th dup-ACK during SACK recovery skips already-SACKed BBB and sends ccc.
+        send!(
+            s,
+            time 180,
+            TcpRepr {
+                seq_number: REMOTE_SEQ + 1,
+                ack_number: Some(LOCAL_SEQ + 1),
+                sack_ranges: [Some(sack_bbb), Some(sack_ddd), None],
+                ..SEND_TEMPL
+            }
+        );
+        recv!(
+            s,
+            time 185,
+            [TcpRepr {
+                seq_number: LOCAL_SEQ + 7,
+                ack_number: Some(REMOTE_SEQ + 1),
+                payload: &b"ccc"[..],
+                ..RECV_TEMPL
+            }]
+        );
+
+        // First RTO skips SACKed BBB and DDD, retransmitting only unsacked aaa and ccc.
+        recv!(
+            s,
+            time 1500,
+            [
+                TcpRepr {
+                    seq_number: LOCAL_SEQ + 1,
+                    ack_number: Some(REMOTE_SEQ + 1),
+                    payload: &b"aaa"[..],
+                    ..RECV_TEMPL
+                },
+                TcpRepr {
+                    seq_number: LOCAL_SEQ + 7,
+                    ack_number: Some(REMOTE_SEQ + 1),
+                    payload: &b"ccc"[..],
+                    ..RECV_TEMPL
+                }
+            ]
+        );
+
+        // Cumulative ACK for all 12 bytes clears SACK scoreboard cleanly.
+        send!(
+            s,
+            time 1550,
+            TcpRepr {
+                seq_number: REMOTE_SEQ + 1,
+                ack_number: Some(LOCAL_SEQ + 13),
+                ..SEND_TEMPL
+            }
+        );
+        assert!(s.sack.is_empty());
+        assert_eq!(s.send_queue(), 0);
     }
 }

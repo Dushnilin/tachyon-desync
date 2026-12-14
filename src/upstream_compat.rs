@@ -185,6 +185,8 @@ pub mod tls_client {
         pub max_version: Option<String>,
         pub timeout_ms: u64,
         pub http_path: Option<String>,
+        pub routing_mark: Option<u32>,
+        pub bind_interface: Option<String>,
     }
 
     #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -459,6 +461,146 @@ pub mod core_config {
                 Value::Object(_) => "object",
             }
         }
+    }
+}
+
+/// Чистая реализация Standard Base64 (RFC 4648) для чекпоинтов адаптивки без внешних крейтов.
+pub mod base64 {
+    pub trait Engine {
+        fn encode<T: AsRef<[u8]>>(&self, input: T) -> String;
+        fn decode<T: AsRef<[u8]>>(&self, input: T) -> Result<Vec<u8>, String>;
+    }
+
+    pub mod engine {
+        pub mod general_purpose {
+            use super::super::Engine;
+
+            const ALPHABET: &[u8; 64] =
+                b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+            #[derive(Debug, Clone, Copy)]
+            pub struct Standard;
+
+            pub const STANDARD: Standard = Standard;
+
+            #[inline]
+            fn decode_val(b: u8) -> Option<u8> {
+                match b {
+                    b'A'..=b'Z' => Some(b - b'A'),
+                    b'a'..=b'z' => Some(b - b'a' + 26),
+                    b'0'..=b'9' => Some(b - b'0' + 52),
+                    b'+' => Some(62),
+                    b'/' => Some(63),
+                    _ => None,
+                }
+            }
+
+            impl Engine for Standard {
+                fn encode<T: AsRef<[u8]>>(&self, input: T) -> String {
+                    let bytes = input.as_ref();
+                    if bytes.is_empty() {
+                        return String::new();
+                    }
+                    let mut out = Vec::with_capacity(bytes.len().div_ceil(3) * 4);
+                    for chunk in bytes.chunks(3) {
+                        let b0 = u32::from(chunk[0]);
+                        let b1 = u32::from(*chunk.get(1).unwrap_or(&0));
+                        let b2 = u32::from(*chunk.get(2).unwrap_or(&0));
+                        let triple = (b0 << 16) | (b1 << 8) | b2;
+                        out.push(ALPHABET[((triple >> 18) & 0x3f) as usize]);
+                        out.push(ALPHABET[((triple >> 12) & 0x3f) as usize]);
+                        if chunk.len() > 1 {
+                            out.push(ALPHABET[((triple >> 6) & 0x3f) as usize]);
+                        } else {
+                            out.push(b'=');
+                        }
+                        if chunk.len() > 2 {
+                            out.push(ALPHABET[(triple & 0x3f) as usize]);
+                        } else {
+                            out.push(b'=');
+                        }
+                    }
+                    String::from_utf8(out).unwrap_or_default()
+                }
+
+                fn decode<T: AsRef<[u8]>>(&self, input: T) -> Result<Vec<u8>, String> {
+                    let raw = input.as_ref();
+                    if raw.is_empty() {
+                        return Ok(Vec::new());
+                    }
+                    if !raw.len().is_multiple_of(4) {
+                        return Err("invalid base64 length".to_string());
+                    }
+                    let mut out = Vec::with_capacity((raw.len() / 4) * 3);
+                    let (chunks, _) = raw.as_chunks::<4>();
+                    let total_chunks = chunks.len();
+                    for (idx, chunk) in chunks.iter().enumerate() {
+                        let is_last = idx + 1 == total_chunks;
+                        let a = decode_val(chunk[0])
+                            .ok_or_else(|| "invalid base64 character".to_string())?;
+                        let b = decode_val(chunk[1])
+                            .ok_or_else(|| "invalid base64 character".to_string())?;
+                        let c_pad = chunk[2] == b'=';
+                        let d_pad = chunk[3] == b'=';
+                        if (c_pad || d_pad) && !is_last {
+                            return Err("invalid base64 padding position".to_string());
+                        }
+                        if c_pad && !d_pad {
+                            return Err("invalid base64 padding".to_string());
+                        }
+                        let c = if c_pad {
+                            0
+                        } else {
+                            decode_val(chunk[2])
+                                .ok_or_else(|| "invalid base64 character".to_string())?
+                        };
+                        let d = if d_pad {
+                            0
+                        } else {
+                            decode_val(chunk[3])
+                                .ok_or_else(|| "invalid base64 character".to_string())?
+                        };
+                        out.push((a << 2) | (b >> 4));
+                        if !c_pad {
+                            out.push((b << 4) | (c >> 2));
+                        }
+                        if !d_pad {
+                            out.push((c << 6) | d);
+                        }
+                    }
+                    Ok(out)
+                }
+            }
+        }
+    }
+}
+
+/// Состояние сетевого контекста для изоляции Route DNA при смене сети/интерфейса.
+pub mod network_state {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static IDENTITY_FINGERPRINT: AtomicU64 = AtomicU64::new(1);
+
+    #[inline]
+    pub fn current_identity_fingerprint() -> u64 {
+        IDENTITY_FINGERPRINT.load(Ordering::Acquire)
+    }
+
+    #[inline]
+    pub fn bump_identity_fingerprint() -> u64 {
+        IDENTITY_FINGERPRINT
+            .fetch_add(1, Ordering::AcqRel)
+            .wrapping_add(1)
+    }
+}
+
+/// Синхронизация апстримных тестов `engine.rs`, использующих `crate::clash_state::test_guard()`.
+pub mod clash_state {
+    use std::sync::OnceLock;
+
+    pub fn test_guard() -> &'static tokio::sync::Mutex<()> {
+        static LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+        LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
     }
 }
 
@@ -814,6 +956,12 @@ pub mod hardware {
         let per_sock = (budget / active_streams).next_power_of_two();
         per_sock.clamp(smol_tcp_init_buf(), base_max)
     }
+
+    /// Потолок буфера для объявления Window Scale при рукопожатии SYN-ACK в `smoltcp`.
+    #[inline]
+    pub fn smol_tcp_window_scale_cap() -> usize {
+        smol_tcp_max_buf()
+    }
 }
 
 /// Модуль постоянного хранилища `cache.db`, ожидаемый апстримным `engine.rs` (`crate::cache_file`).
@@ -834,7 +982,7 @@ pub mod cache_file {
 
     #[derive(Default, Serialize, Deserialize)]
     struct DiskBuckets {
-        buckets: HashMap<String, HashMap<String, Vec<u8>>>,
+        buckets: HashMap<String, std::collections::BTreeMap<String, Vec<u8>>>,
     }
 
     pub struct CacheFile {
@@ -922,7 +1070,10 @@ pub mod cache_file {
         }
 
         pub fn bucket_len(&self, bucket: &str) -> usize {
-            self.data.buckets.get(bucket).map_or(0, HashMap::len)
+            self.data
+                .buckets
+                .get(bucket)
+                .map_or(0, std::collections::BTreeMap::len)
         }
 
         pub fn put(&mut self, bucket: &str, key: &[u8], val: Vec<u8>) {
@@ -963,8 +1114,9 @@ pub mod cache_file {
 
 /// Модуль `crate::inbound`, ожидаемый апстримными `outbound/desync/mod.rs` и `outbound/tlsspoof.rs`.
 pub mod inbound {
+    use std::io;
     use std::net::SocketAddr;
-    use std::sync::Arc;
+    use std::sync::{Arc, Weak};
     use tokio::net::TcpStream;
 
     #[derive(Debug, Clone)]
@@ -973,8 +1125,38 @@ pub mod inbound {
         Domain(String, u16),
     }
 
+    impl Target {
+        #[inline]
+        pub fn port(&self) -> u16 {
+            match self {
+                Self::Ip(sa) => sa.port(),
+                Self::Domain(_, p) => *p,
+            }
+        }
+    }
+
+    #[derive(Clone)]
+    pub struct DesyncEscalationCtx {
+        pub router: Weak<crate::route::Router>,
+        pub fallback_idx: usize,
+        pub target: Target,
+        pub triggers: crate::outbound::desync::FallbackTriggerMask,
+    }
+
     pub enum Conn {
-        Desync(Box<TcpStream>, Arc<crate::outbound::desync::DesyncConfig>),
+        Desync(
+            Box<TcpStream>,
+            Arc<crate::outbound::desync::DesyncConfig>,
+            Option<Box<DesyncEscalationCtx>>,
+        ),
+    }
+
+    impl Conn {
+        pub fn into_plain(self) -> io::Result<TcpStream> {
+            match self {
+                Self::Desync(s, _, _) => Ok(*s),
+            }
+        }
     }
 
     pub mod tun {
@@ -986,6 +1168,122 @@ pub mod inbound {
                 Some(crate::upstream_compat::LINUX_BYPASS_SO_MARK)
             } else {
                 None
+            }
+        }
+    }
+}
+
+/// Минимальный маршрутизатор `crate::route` для совместимости с `outbound/desync/mod.rs`.
+pub mod route {
+    use std::collections::{HashMap, HashSet};
+    use std::io;
+    use std::sync::Arc;
+    use tokio::net::UdpSocket;
+
+    #[allow(clippy::large_enum_variant)]
+    #[derive(Clone)]
+    pub enum Outbound {
+        Desync(crate::outbound::desync::Desync),
+        Block,
+    }
+
+    pub struct RouterInner {
+        pub outbounds: Vec<Outbound>,
+        pub tags: HashMap<String, usize>,
+    }
+
+    pub struct Router {
+        inner: RouterInner,
+    }
+
+    impl Router {
+        pub fn new(root_cfg: &serde_json::Value) -> anyhow::Result<Self> {
+            let mut outbounds = Vec::new();
+            let mut tags = HashMap::new();
+            let mut desync_tags = HashSet::new();
+            if let Some(arr) = root_cfg.get("outbounds").and_then(|v| v.as_array()) {
+                for (i, item) in arr.iter().enumerate() {
+                    let Some(obj) = item.as_object() else {
+                        continue;
+                    };
+                    let tag = obj
+                        .get("tag")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let kind = obj.get("type").and_then(|v| v.as_str()).unwrap_or("");
+                    let ob = match kind {
+                        "desync" => {
+                            if !tag.is_empty() {
+                                desync_tags.insert(tag.clone());
+                            }
+                            Outbound::Desync(crate::outbound::desync::Desync::build(
+                                obj,
+                                &format!("outbounds[{i}]"),
+                            )?)
+                        }
+                        _ => Outbound::Block,
+                    };
+                    if !tag.is_empty() {
+                        tags.insert(tag, outbounds.len());
+                    }
+                    outbounds.push(ob);
+                }
+            }
+            for ob in &mut outbounds {
+                if let Outbound::Desync(d) = ob {
+                    d.resolve(&tags, &desync_tags)?;
+                }
+            }
+            Ok(Self {
+                inner: RouterInner { outbounds, tags },
+            })
+        }
+
+        #[inline]
+        pub fn inner(&self) -> &RouterInner {
+            &self.inner
+        }
+
+        #[inline]
+        pub fn index_of(&self, tag: &str) -> Option<usize> {
+            self.inner.tags.get(tag).copied()
+        }
+
+        #[inline]
+        pub fn arc(&self) -> Option<Arc<Self>> {
+            None
+        }
+
+        pub async fn connect_index(
+            &self,
+            idx: usize,
+            target: &crate::inbound::Target,
+        ) -> io::Result<crate::inbound::Conn> {
+            match self.inner.outbounds.get(idx) {
+                Some(Outbound::Desync(d)) => {
+                    Box::pin(d.connect_with_router(target, Some(self))).await
+                }
+                _ => Err(io::Error::new(
+                    io::ErrorKind::ConnectionRefused,
+                    "blocked by fallback outbound",
+                )),
+            }
+        }
+
+        pub async fn connect_udp_index(
+            &self,
+            idx: usize,
+            target: &crate::inbound::Target,
+        ) -> io::Result<UdpSocket> {
+            match self.inner.outbounds.get(idx) {
+                Some(Outbound::Desync(d)) => {
+                    Box::pin(d.connect_udp_with_router(target, Some(self))).await
+                }
+                _ => Err(io::Error::new(
+                    io::ErrorKind::ConnectionRefused,
+                    "blocked by fallback outbound",
+                )),
             }
         }
     }
@@ -1083,7 +1381,7 @@ pub mod core_tls {
             // GREASE (0x1a1a)
             exts.extend_from_slice(&[0x1a, 0x1a, 0x00, 0x00]);
 
-            // 1. server_name (0x0000) — опускается при пустом SNI (`sni_del` / ECH-only)
+            // 1. server_name (0x0000): опускается при пустом SNI (`sni_del` / ECH-only)
             if !host_bytes.is_empty() {
                 let sni_list_len = (host_len + 3) as u16;
                 let sni_ext_len = sni_list_len + 2;
@@ -1142,13 +1440,13 @@ pub mod core_tls {
                 exts.extend_from_slice(&[0x00, 0x33]);
                 exts.extend_from_slice(&ext_len.to_be_bytes());
                 exts.extend_from_slice(&shares_len.to_be_bytes());
-                // Share 1: X25519MLKEM768 (0x11ec)
+                // Ключ 1: X25519MLKEM768 (0x11ec)
                 exts.extend_from_slice(&[0x11, 0xec]);
                 exts.extend_from_slice(&mlkem_len.to_be_bytes());
                 let mut pq_bytes = vec![0x5au8; mlkem_len as usize];
                 let _ = getrandom::fill(&mut pq_bytes[..64]);
                 exts.extend_from_slice(&pq_bytes);
-                // Share 2: X25519 (0x001d)
+                // Ключ 2: X25519 (0x001d)
                 exts.extend_from_slice(&[0x00, 0x1d]);
                 exts.extend_from_slice(&x25519_len.to_be_bytes());
                 exts.extend_from_slice(&x25519_pub);
@@ -1280,6 +1578,28 @@ pub mod outbound {
             pub tcp_keep_alive: Option<Duration>,
             #[serde(default, skip_serializing_if = "Option::is_none")]
             pub tcp_keep_alive_interval: Option<Duration>,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            pub routing_mark: Option<u32>,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            pub bind_interface: Option<String>,
+            #[serde(default)]
+            pub auto_bind_interface: bool,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            pub inet4_bind_address: Option<IpAddr>,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            pub inet6_bind_address: Option<IpAddr>,
+            #[serde(default)]
+            pub inet6_bind_scope_id: u32,
+            #[serde(default)]
+            pub bind_address_no_port: bool,
+            #[serde(default)]
+            pub reuse_addr: bool,
+            #[serde(default)]
+            pub udp_fragment: bool,
+            #[serde(default)]
+            pub tcp_fast_open: bool,
+            #[serde(default)]
+            pub tcp_multi_path: bool,
         }
 
         impl DialOptions {
@@ -1290,6 +1610,14 @@ pub mod outbound {
                 }
                 if let Some(v) = obj.get("fallback_delay").filter(|v| !v.is_null()) {
                     opts.fallback_delay = parse_duration_val(v);
+                }
+                if let Some(v) = obj.get("routing_mark").and_then(|v| v.as_u64()) {
+                    opts.routing_mark = u32::try_from(v).ok();
+                }
+                if let Some(v) = obj.get("bind_interface").and_then(|v| v.as_str())
+                    && !v.trim().is_empty()
+                {
+                    opts.bind_interface = Some(v.trim().to_string());
                 }
                 Ok(opts)
             }
@@ -1772,4 +2100,31 @@ pub mod outbound {
     }
 
     include!(concat!(env!("OUT_DIR"), "/upstream_desync/bridge.rs"));
+}
+
+#[cfg(test)]
+mod compat_tests {
+    use super::base64::Engine as _;
+
+    #[test]
+    fn pure_rust_base64_roundtrip_and_validation() {
+        let std = super::base64::engine::general_purpose::STANDARD;
+        for (plain, expected) in [
+            (&b""[..], ""),
+            (&b"f"[..], "Zg=="),
+            (&b"fo"[..], "Zm8="),
+            (&b"foo"[..], "Zm9v"),
+            (&b"foobar"[..], "Zm9vYmFy"),
+            (&[0u8, 1, 2, 253, 254, 255][..], "AAEC/f7/"),
+        ] {
+            let enc = std.encode(plain);
+            assert_eq!(enc, expected);
+            let dec = std.decode(&enc).expect("valid base64");
+            assert_eq!(dec, plain);
+        }
+        assert!(std.decode("abc").is_err());
+        assert!(std.decode("Zm=8").is_err());
+        assert!(std.decode("Zm==Zm==").is_err());
+        assert!(std.decode("!!!!").is_err());
+    }
 }

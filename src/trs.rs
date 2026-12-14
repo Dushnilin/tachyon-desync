@@ -629,13 +629,13 @@ impl TrsRuleSet {
 pub struct TrsCatalogEntry {
     #[serde(default)]
     pub id: String,
-    #[serde(default)]
+    #[serde(default, alias = "title")]
     pub name: String,
     #[serde(default)]
     pub file: String,
-    #[serde(default)]
+    #[serde(default, alias = "sha256_trs")]
     pub sha256: String,
-    #[serde(default)]
+    #[serde(default, alias = "size_trs")]
     pub size: u64,
 }
 
@@ -643,12 +643,9 @@ pub fn default_trs_lists_dir(data_dir: &Path) -> PathBuf {
     data_dir.join("lists")
 }
 
-/// Загрузить каталог `.trs` списков из `tachyon-lists`.
-pub fn fetch_trs_catalog(proxy_port: Option<u16>) -> Result<Vec<TrsCatalogEntry>, String> {
-    let url = format!("{TACHYON_LISTS_BASE_URL}/catalog.json");
-    let raw = crate::updater::fetch_url_bytes(&url, proxy_port, 15)?;
+fn parse_trs_catalog_json(raw: &[u8]) -> Result<Vec<TrsCatalogEntry>, String> {
     let val: serde_json::Value =
-        serde_json::from_slice(&raw).map_err(|e| format!("Некорректный JSON catalog.json: {e}"))?;
+        serde_json::from_slice(raw).map_err(|e| format!("Некорректный JSON catalog.json: {e}"))?;
     let mut entries = Vec::new();
     let arr_opt = val
         .as_array()
@@ -656,9 +653,17 @@ pub fn fetch_trs_catalog(proxy_port: Option<u16>) -> Result<Vec<TrsCatalogEntry>
         .or_else(|| val.get("items").and_then(|x| x.as_array()));
     if let Some(arr) = arr_opt {
         for item in arr {
-            if let Ok(entry) = serde_json::from_value::<TrsCatalogEntry>(item.clone())
+            if let Ok(mut entry) = serde_json::from_value::<TrsCatalogEntry>(item.clone())
                 && (!entry.id.is_empty() || !entry.name.is_empty())
             {
+                if entry.file.is_empty()
+                    && let Some(trs_file) = item
+                        .get("files")
+                        .and_then(|f| f.get("trs"))
+                        .and_then(|v| v.as_str())
+                {
+                    entry.file = trs_file.to_string();
+                }
                 entries.push(entry);
             }
         }
@@ -672,10 +677,25 @@ pub fn fetch_trs_catalog(proxy_port: Option<u16>) -> Result<Vec<TrsCatalogEntry>
             if entry.name.is_empty() {
                 entry.name = k.clone();
             }
+            if entry.file.is_empty()
+                && let Some(trs_file) = v
+                    .get("files")
+                    .and_then(|f| f.get("trs"))
+                    .and_then(|v| v.as_str())
+            {
+                entry.file = trs_file.to_string();
+            }
             entries.push(entry);
         }
     }
     Ok(entries)
+}
+
+/// Загрузить каталог `.trs` списков из `tachyon-lists`.
+pub fn fetch_trs_catalog(proxy_port: Option<u16>) -> Result<Vec<TrsCatalogEntry>, String> {
+    let url = format!("{TACHYON_LISTS_BASE_URL}/catalog.json");
+    let raw = crate::updater::fetch_url_bytes(&url, proxy_port, 15)?;
+    parse_trs_catalog_json(&raw)
 }
 
 /// Скачать и атомарно сохранить `<name>.trs` (с проверкой TSRS v2 и опционально SHA-256).
@@ -829,19 +849,19 @@ mod tests {
     fn build_test_trs_buffer() -> Vec<u8> {
         // Соберём валидный TSRS v2 буфер в памяти:
         // - 1 доменный блок (отсортировано по reversed key: exact "exact.example.org" ('g'...) затем suffix "youtube.com" ('m'...))
-        // - 1 keyword "googlevideo"
+        // - 1 ключевое слово "googlevideo"
         // - 1 IPv4 интервал 149.154.160.0..=149.154.175.255
         // - 1 IPv6 /64 интервал 2001:0db8:85a3::/48 (hi 0x20010db885a30000..=0x20010db885a3ffff)
         // - 1 диапазон портов 443..=443
         let mut dom_data = Vec::new();
-        // entry 0: "gro\x01elpmaxe\x01tcaxe" (exact)
+        // запись 0: "gro\x01elpmaxe\x01tcaxe" (точное совпадение)
         let k1 = b"gro\x01elpmaxe\x01tcaxe";
         let first_prefix = prefix_be_u32(k1);
         dom_data.push(DOM_FLAG_EXACT << 6); // shared=0
         for (i, &b) in k1.iter().enumerate() {
             dom_data.push(if i + 1 == k1.len() { b | 0x80 } else { b });
         }
-        // entry 1: "moc\x01ebutuoy" (suffix)
+        // запись 1: "moc\x01ebutuoy" (суффикс)
         let k2 = b"moc\x01ebutuoy";
         dom_data.push(DOM_FLAG_SUFFIX << 6); // shared=0
         for (i, &b) in k2.iter().enumerate() {
@@ -883,7 +903,7 @@ mod tests {
         buf[40..44].copy_from_slice(&kw_off.to_le_bytes());
         buf[44..48].copy_from_slice(&1u32.to_le_bytes());
 
-        // v4_intervals (without dir to test fallback path too)
+        // v4_intervals (без каталога, чтобы покрыть и резервный путь)
         let v4_off = buf.len() as u32;
         let v4_start = u32::from(Ipv4Addr::new(149, 154, 160, 0));
         let v4_end = u32::from(Ipv4Addr::new(149, 154, 175, 255));
@@ -893,7 +913,7 @@ mod tests {
         buf[52..56].copy_from_slice(&v4_off.to_le_bytes());
         buf[56..60].copy_from_slice(&1u32.to_le_bytes());
 
-        // v6_intervals (64-bit /64)
+        // v6_intervals (64-битный /64)
         let v6_off = buf.len() as u32;
         let v6_start_hi = 0x2001_0db8_85a3_0000u64;
         let v6_end_hi = 0x2001_0db8_85a3_ffffu64;
@@ -910,7 +930,7 @@ mod tests {
         buf[72..76].copy_from_slice(&ports_off.to_le_bytes());
         buf[76..80].copy_from_slice(&1u32.to_le_bytes());
 
-        // string_table
+        // таблица строк (string_table)
         let st_off = buf.len() as u32;
         buf.extend_from_slice(kw);
         buf[80..84].copy_from_slice(&st_off.to_le_bytes());
@@ -924,21 +944,21 @@ mod tests {
         let bytes = build_test_trs_buffer();
         let trs = TrsRuleSet::from_bytes(&bytes).expect("parse TSRS v2");
 
-        // Suffix match
+        // Совпадение по суффиксу
         assert!(trs.matches_domain("youtube.com"));
         assert!(trs.matches_domain("WWW.YOUTUBE.COM."));
-        // Boundary check: should NOT match "fakeyoutube.com"
+        // Проверка границы метки: "fakeyoutube.com" не должен совпадать
         assert!(!trs.matches_domain("fakeyoutube.com"));
 
-        // Exact match: should match "exact.example.org" but NOT subdomain
+        // Точное совпадение: "exact.example.org" совпадает, поддомен нет
         assert!(trs.matches_domain("exact.example.org"));
         assert!(!trs.matches_domain("sub.exact.example.org"));
 
-        // Keyword match
+        // Совпадение по ключевому слову
         assert!(trs.matches_domain("rr1---sn.googlevideo.com"));
         assert!(!trs.matches_domain("example.net"));
 
-        // IPv4 & IPv4-mapped IPv6
+        // IPv4 и IPv4-mapped IPv6
         assert!(trs.matches_ip(IpAddr::V4(Ipv4Addr::new(149, 154, 167, 5))));
         assert!(trs.matches_ip(IpAddr::V6(Ipv4Addr::new(149, 154, 167, 5).to_ipv6_mapped())));
         assert!(!trs.matches_ip(IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1))));
@@ -964,5 +984,36 @@ mod tests {
         let mut bad_ver = build_test_trs_buffer();
         bad_ver[4..8].copy_from_slice(&99u32.to_le_bytes());
         assert!(TrsRuleSet::from_bytes(&bad_ver).is_err());
+    }
+
+    #[test]
+    fn trs_catalog_parses_real_catalog_json_entry() {
+        let raw = r#"{
+            "version": 1,
+            "lists": [
+                {
+                    "id": "russia_inside",
+                    "title": "Россия (внутри)",
+                    "files": {
+                        "trs": "release/tachyon/russia_inside.trs",
+                        "srs": "release/sing-box/russia_inside.srs"
+                    },
+                    "sha256_trs": "3fc09b1c7fc557275ac860c2171f27bd5f3abeb923af5e7f0d8695f2949fe499",
+                    "size_trs": 449113
+                }
+            ]
+        }"#
+        .as_bytes();
+        let entries = parse_trs_catalog_json(raw).expect("parse catalog.json");
+        assert_eq!(entries.len(), 1);
+        let e = &entries[0];
+        assert_eq!(e.id, "russia_inside");
+        assert_eq!(e.name, "Россия (внутри)");
+        assert_eq!(e.file, "release/tachyon/russia_inside.trs");
+        assert_eq!(
+            e.sha256,
+            "3fc09b1c7fc557275ac860c2171f27bd5f3abeb923af5e7f0d8695f2949fe499"
+        );
+        assert_eq!(e.size, 449113);
     }
 }

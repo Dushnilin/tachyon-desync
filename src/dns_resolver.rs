@@ -845,9 +845,7 @@ pub fn estimate_cache_ram_kb(cache_size: usize) -> usize {
     cache_size.saturating_mul(320).div_ceil(1024).max(64)
 }
 
-// ---------------------------------------------------------------------------
 // Глобальное состояние резолвера, кэши и счётчики
-// ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone)]
 struct CachedResolveEntry {
@@ -1067,9 +1065,7 @@ pub fn flush_dns_caches() {
     clear_dns_mapping_cache();
 }
 
-// ---------------------------------------------------------------------------
 // Разбор адресов и статическая bootstrap-карта известных резолверов
-// ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone)]
 struct DohEndpoint {
@@ -1284,9 +1280,7 @@ fn is_local_or_ru_domain(host: &str) -> bool {
     !clean.contains('.')
 }
 
-// ---------------------------------------------------------------------------
 // RFC 1035 wire-кодек и фильтрация адресов
-// ---------------------------------------------------------------------------
 
 pub fn is_disallowed_ip(ip: IpAddr, reject_fake_ip: bool) -> bool {
     if ip.is_loopback() || ip.is_unspecified() || ip.is_multicast() {
@@ -1570,8 +1564,8 @@ fn rewrite_dns_response_packet(
 }
 
 fn append_soa_authority_record(resp: &mut Vec<u8>, ttl: u32) {
-    // ROOT name 0x00, TYPE=SOA(6), CLASS=IN(1), TTL, RDLENGTH
-    // MNAME = ns.local. (10 bytes), RNAME = hostmaster.local. (18 bytes), 5*u32 (20 bytes) = 48 bytes
+    // Корневое имя 0x00, TYPE=SOA(6), CLASS=IN(1), TTL, RDLENGTH
+    // MNAME = ns.local. (10 байт), RNAME = hostmaster.local. (18 байт), 5*u32 (20 байт) = 48 байт
     resp.extend_from_slice(&[0x00, 0x00, 0x06, 0x00, 0x01]);
     resp.extend_from_slice(&ttl.to_be_bytes());
     resp.extend_from_slice(&48u16.to_be_bytes());
@@ -1837,9 +1831,7 @@ fn strip_svcb_rdata_hints(rdata: &[u8], strip_v4: bool, strip_v6: bool) -> Optio
     Some(rebuilt)
 }
 
-// ---------------------------------------------------------------------------
 // Сетевые транспорты: UDP, DoT (TLS 1.3), DoH (HTTP/1.1 + TLS 1.3)
-// ---------------------------------------------------------------------------
 
 async fn query_udp_raw(
     dst: SocketAddr,
@@ -2557,9 +2549,7 @@ async fn query_upstream_with_policy(
     primary_res
 }
 
-// ---------------------------------------------------------------------------
 // Основные точки входа: resolve_hostname и forward_tun_dns_packet
-// ---------------------------------------------------------------------------
 
 fn order_ips_by_strategy(ips: &[IpAddr], strategy: DnsIpStrategy) -> Vec<IpAddr> {
     let v4: Vec<IpAddr> = ips.iter().copied().filter(|ip| ip.is_ipv4()).collect();
@@ -2850,9 +2840,7 @@ pub async fn forward_tun_dns_packet(query_pkt: &[u8], orig_dst: SocketAddr) -> i
     Ok(resp)
 }
 
-// ---------------------------------------------------------------------------
 // Бенчмарк, автонастройка и многодоменный тест скорости
-// ---------------------------------------------------------------------------
 
 fn rate_latency(latency_ms: i32, loss_pct: u8) -> String {
     if latency_ms < 0 || loss_pct >= 100 {
@@ -2933,7 +2921,7 @@ pub fn compute_dns_recommendation(results: &[DnsBenchRow]) -> DnsRecommendation 
         top_fallback.iter().map(|r| r.address.clone()).collect()
     };
 
-    // Если среди зашифрованных есть DoH и DoT — предпочитаем лучший протокол по среднему топ-2 счёту (при равенстве DoH)
+    // Если среди зашифрованных есть DoH и DoT: предпочитаем лучший протокол по среднему топ-2 счёту (при равенстве DoH)
     let doh_only: Vec<&DnsBenchRow> = working_enc
         .iter()
         .copied()
@@ -3595,9 +3583,7 @@ pub async fn run_dns_speed_test(
     }
 }
 
-// ---------------------------------------------------------------------------
 // Фоновые задачи health/recovery (Sequential) и turbo_cache
-// ---------------------------------------------------------------------------
 
 pub fn spawn_dns_background_tasks(
     stop: Arc<AtomicBool>,
@@ -3749,11 +3735,11 @@ mod tests {
             0x12, 0x34, 0x81, 0x80, 0x00, 0x01, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00,
         ]);
         resp.extend_from_slice(&query[12..]);
-        // Answer 1: pointer 0xC00C, A, IN, TTL=300, 198.18.0.10
+        // Ответ 1: указатель 0xC00C, A, IN, TTL=300, 198.18.0.10
         resp.extend_from_slice(&[
             0xC0, 0x0C, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x01, 0x2C, 0x00, 0x04, 198, 18, 0, 10,
         ]);
-        // Answer 2: pointer 0xC00C, A, IN, TTL=300, 162.159.135.232
+        // Ответ 2: указатель 0xC00C, A, IN, TTL=300, 162.159.135.232
         resp.extend_from_slice(&[
             0xC0, 0x0C, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x01, 0x2C, 0x00, 0x04, 162, 159, 135,
             232,
@@ -3773,7 +3759,7 @@ mod tests {
         let parsed2 = parse_dns_answer_ips(&rewritten, true).expect("parse rewritten");
         assert_eq!(parsed2.min_ttl, 45);
 
-        // Если в ответе только FakeIP — ответ отклоняется при reject_fake_ip = true
+        // Если в ответе только FakeIP, он отклоняется при reject_fake_ip = true
         let mut only_fake = Vec::new();
         only_fake.extend_from_slice(&[
             0x12, 0x34, 0x81, 0x80, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00,
@@ -3909,7 +3895,7 @@ mod tests {
         let _guard = test_dns_state_lock().lock().await;
         let bad_sock = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
         let dead_addr = bad_sock.local_addr().unwrap();
-        drop(bad_sock); // закрыт — вызовы будут отклоняться/падать сразу
+        drop(bad_sock); // сокет закрыт: вызовы должны сразу завершаться ошибкой
 
         let good_sock = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let good_addr = good_sock.local_addr().unwrap();
@@ -3997,7 +3983,7 @@ mod tests {
         );
         assert_eq!(parse_ptr_arpa("bad.ip6.arpa"), None);
 
-        // PTR synthetic response + SOA on NXDOMAIN
+        // Синтетический PTR-ответ + SOA при NXDOMAIN
         let ptr_q = build_dns_query("4.3.2.1.in-addr.arpa", 12, 0x1122).unwrap();
         let (_, _, _, qend) = parse_dns_question_section(&ptr_q).unwrap();
         let ptr_ok = build_synthetic_ptr_response(&ptr_q, qend, Some("svc.example.com"), 90);
@@ -4007,27 +3993,27 @@ mod tests {
         assert_eq!(ptr_nx[3] & 0x0F, 3);
         assert_eq!(u16::from_be_bytes([ptr_nx[8], ptr_nx[9]]), 1);
 
-        // NODATA + SOA for filtered AAAA under Ipv4Only
+        // NODATA + SOA для отфильтрованного AAAA в режиме Ipv4Only
         let aaaa_q = build_dns_query("svc.example.com", 28, 0x2233).unwrap();
         let (_, _, _, qend_a) = parse_dns_question_section(&aaaa_q).unwrap();
         let nodata = build_synthetic_dns_response(&aaaa_q, qend_a, None, 60);
         assert_eq!(u16::from_be_bytes([nodata[6], nodata[7]]), 0);
         assert_eq!(u16::from_be_bytes([nodata[8], nodata[9]]), 1);
 
-        // TYPE 65 HTTPS RDATA: priority=1, target=".", params: Mandatory(4,6), ALPN("h2"), ipv4hint(1.1.1.1), ipv6hint(2606:4700::1)
+        // RDATA для TYPE 65 HTTPS: priority=1, target=".", параметры Mandatory(4,6), ALPN("h2"), ipv4hint(1.1.1.1), ipv6hint(2606:4700::1)
         let https_q = build_dns_query("svc.example.com", 65, 0x3344).unwrap();
         let mut resp = https_q.clone();
         resp[2] = 0x81;
         resp[3] = 0x80;
         resp[7] = 0x01;
-        let mut rdata = vec![0x00, 0x01, 0x00]; // prio 1, root target "."
-        // Mandatory [4, 6]
+        let mut rdata = vec![0x00, 0x01, 0x00]; // приоритет 1, корневая цель "."
+        // Параметр Mandatory [4, 6]
         rdata.extend_from_slice(&[0x00, 0x00, 0x00, 0x04, 0x00, 0x04, 0x00, 0x06]);
-        // ALPN "h2" (key 1)
+        // Параметр ALPN "h2" (ключ 1)
         rdata.extend_from_slice(&[0x00, 0x01, 0x00, 0x03, 0x02, b'h', b'2']);
-        // ipv4hint (key 4)
+        // Параметр ipv4hint (ключ 4)
         rdata.extend_from_slice(&[0x00, 0x04, 0x00, 0x04, 1, 1, 1, 1]);
-        // ipv6hint (key 6)
+        // Параметр ipv6hint (ключ 6)
         let v6: Ipv6Addr = "2606:4700::1".parse().unwrap();
         rdata.extend_from_slice(&[0x00, 0x06, 0x00, 0x10]);
         rdata.extend_from_slice(&v6.octets());
@@ -4036,7 +4022,7 @@ mod tests {
         resp.extend_from_slice(&rdata);
 
         let stripped = rewrite_svcb_https_hints(&resp, false, true);
-        // ipv6hint 16-byte bytes must be absent while ipv4hint (1.1.1.1) and ALPN remain
+        // 16 байт ipv6hint должны быть удалены, а ipv4hint (1.1.1.1) и ALPN сохранены
         assert!(!stripped.windows(16).any(|w| w == v6.octets()));
         assert!(stripped.windows(4).any(|w| w == [1, 1, 1, 1]));
         assert!(stripped.windows(3).any(|w| w == [0x02, b'h', b'2']));

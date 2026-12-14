@@ -400,6 +400,38 @@ impl<'a, T: 'a> RingBuffer<'a, T> {
         self.read_at = self.get_idx(count);
     }
 
+    /// Reallocate an owned ring buffer to `new_cap` via zero-initialized demand-paged
+    /// allocation, copying only live queued elements cleanly to index 0.
+    #[cfg(feature = "alloc")]
+    fn reallocate_owned(&mut self, new_cap: usize) -> bool
+    where
+        T: Copy + Default,
+    {
+        let old_cap = self.capacity();
+        if self.length > new_cap {
+            return false;
+        }
+        if let ManagedSlice::Owned(ref mut vec) = self.storage {
+            let mut new_vec = alloc::vec![T::default(); new_cap];
+            if self.length > 0 {
+                if self.read_at + self.length <= old_cap {
+                    new_vec[..self.length]
+                        .copy_from_slice(&vec[self.read_at..self.read_at + self.length]);
+                } else {
+                    let first = old_cap - self.read_at;
+                    let second = self.length - first;
+                    new_vec[..first].copy_from_slice(&vec[self.read_at..old_cap]);
+                    new_vec[first..self.length].copy_from_slice(&vec[..second]);
+                }
+            }
+            self.read_at = 0;
+            *vec = new_vec;
+            true
+        } else {
+            false
+        }
+    }
+
     /// Grow the underlying buffer capacity to `new_cap` if backed by an owned vector
     /// and `new_cap > self.capacity()`, preserving all queued elements in order.
     #[cfg(feature = "alloc")]
@@ -407,25 +439,23 @@ impl<'a, T: 'a> RingBuffer<'a, T> {
     where
         T: Copy + Default,
     {
-        let old_cap = self.capacity();
-        if new_cap <= old_cap {
+        if new_cap <= self.capacity() {
             return false;
         }
-        if let ManagedSlice::Owned(ref mut vec) = self.storage {
-            if self.length == 0 {
-                self.read_at = 0;
-                vec.resize(new_cap, T::default());
-            } else if self.read_at + self.length <= old_cap {
-                vec.resize(new_cap, T::default());
-            } else {
-                vec.rotate_left(self.read_at);
-                self.read_at = 0;
-                vec.resize(new_cap, T::default());
-            }
-            true
-        } else {
-            false
+        self.reallocate_owned(new_cap)
+    }
+
+    /// Shrink the underlying buffer capacity to `new_cap` if backed by an owned vector
+    /// and `self.length <= new_cap < self.capacity()`, preserving all queued elements in order.
+    #[cfg(feature = "alloc")]
+    pub fn shrink_to(&mut self, new_cap: usize) -> bool
+    where
+        T: Copy + Default,
+    {
+        if new_cap >= self.capacity() || self.length > new_cap {
+            return false;
         }
+        self.reallocate_owned(new_cap)
     }
 }
 

@@ -4,10 +4,12 @@
 use crate::apps::{RunningAppInfo, list_running_apps, normalize_app_name};
 use crate::desync::{
     DesyncConfig, DesyncPreset, LearnedDomainView, RecipeProbeResult, RecipeScoreView,
-    all_recipe_summaries, attach_persistent_cache, clear_brain_cache, flush_persistent_cache,
-    generate_domain_strategy_with_options, get_isp_scoreboard, get_learned_domains_snapshot,
-    inspect_client_hello_slices, pin_domain_recipe, probe_custom_strategy_with_options,
-    remove_learned_domain,
+    adaptive_checkpoint_status, all_recipe_summaries, attach_persistent_cache, clear_brain_cache,
+    export_adaptive_checkpoint, flush_persistent_cache, generate_domain_strategy_with_options,
+    get_engine_diagnostics, get_isp_scoreboard, get_learned_domains_snapshot,
+    get_route_dna_snapshot, import_adaptive_checkpoint_bytes, inspect_client_hello_slices,
+    notify_network_changed, pin_domain_recipe, probe_custom_strategy_with_options,
+    remove_learned_domain, reset_quic_state, unban_domain, unpin_domain_recipe,
 };
 use crate::lists::{
     AppFilterMode, CompiledMatcher, ListProfile, ListStrategy, NamedCustomProfile,
@@ -29,7 +31,39 @@ use tokio::sync::RwLock;
 
 const MAX_LOG_ENTRIES: usize = 300;
 const MAX_CUSTOM_PROFILES: usize = 64;
-const MAX_CONTROL_REQ_BYTES: u64 = 64 * 1024;
+const MAX_CONTROL_REQ_BYTES: u64 = 5 * 1024 * 1024;
+
+/// Проверить, запущен ли процесс с правами Администратора / `root` / `CAP_NET_ADMIN`.
+pub fn is_running_as_admin() -> bool {
+    #[cfg(target_os = "windows")]
+    unsafe {
+        windows_sys::Win32::UI::Shell::IsUserAnAdmin() != 0
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if unsafe { libc::geteuid() } == 0 {
+            return true;
+        }
+        if let Ok(status) = std::fs::read_to_string("/proc/self/status") {
+            for line in status.lines() {
+                if let Some(hex) = line.strip_prefix("CapEff:")
+                    && let Ok(mask) = u64::from_str_radix(hex.trim(), 16)
+                {
+                    return (mask & (1u64 << 12)) != 0;
+                }
+            }
+        }
+        false
+    }
+    #[cfg(all(unix, not(target_os = "linux")))]
+    {
+        unsafe { libc::geteuid() == 0 }
+    }
+    #[cfg(not(any(target_os = "windows", unix)))]
+    {
+        true
+    }
+}
 
 /// Режим перехвата сетевого трафика.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -438,6 +472,7 @@ impl DesyncRuntime {
                 let _ = std::fs::remove_file(&brain_path);
             }
             attach_persistent_cache(&brain_path);
+            let _ = crate::outbound::desync::restore_checkpoint_from_env();
         }
 
         let mut cfg: AppStateConfig = if use_persistent_files {
@@ -493,7 +528,10 @@ impl DesyncRuntime {
         rt.push_log(
             "info",
             "system",
-            "Движок десинхронизации Tachyon Desync инициализирован (апстрим tachyon-core, 28 адаптивных рецептов)",
+            &format!(
+                "Движок десинхронизации Tachyon Desync инициализирован (апстрим tachyon-core, {} адаптивных рецептов)",
+                crate::desync::RECIPE_TITLES.len()
+            ),
         );
         for w in startup_warnings {
             rt.push_log("warn", "config", &w);
@@ -950,7 +988,7 @@ impl DesyncRuntime {
         let running = self.running.load(Ordering::Relaxed);
         let active_mode = self.active_mode_label.read().await.clone();
         let cfg = self.config.read().await.clone();
-        let is_admin = crate::tray::is_running_as_admin();
+        let is_admin = is_running_as_admin();
         let learned_domains_count = get_learned_domains_snapshot().len();
         let dns_status = crate::dns_resolver::current_dns_status();
         let hw = crate::hardware::HardwareProfile::detect();
@@ -1297,7 +1335,7 @@ impl DesyncRuntime {
                 let Some(rt) = weak_rt.upgrade() else {
                     break;
                 };
-                if Self::handle_control_connection(&rt, stream, &token).await {
+                if Self::handle_control_connection(rt, stream, &token).await {
                     break;
                 }
             }
@@ -1310,7 +1348,7 @@ impl DesyncRuntime {
     }
 
     async fn handle_control_connection(
-        rt: &Arc<DesyncRuntime>,
+        rt: Arc<DesyncRuntime>,
         stream: tokio::net::TcpStream,
         expected_token: &str,
     ) -> bool {
@@ -1327,6 +1365,7 @@ impl DesyncRuntime {
             Ok(Ok(_)) => {}
         }
         if line.len() as u64 > MAX_CONTROL_REQ_BYTES {
+            drop(rt);
             let _ = writer
                 .write_all(b"{\"ok\":false,\"error\":\"request_too_large\"}\n")
                 .await;
@@ -1334,6 +1373,7 @@ impl DesyncRuntime {
             return false;
         }
         let Ok(req) = serde_json::from_str::<ControlRequest>(line.trim()) else {
+            drop(rt);
             let _ = writer
                 .write_all(b"{\"ok\":false,\"error\":\"invalid_json\"}\n")
                 .await;
@@ -1341,6 +1381,7 @@ impl DesyncRuntime {
             return false;
         };
         if !bool::from(req.token.as_bytes().ct_eq(expected_token.as_bytes())) {
+            drop(rt);
             let _ = writer
                 .write_all(b"{\"ok\":false,\"error\":\"unauthorized\"}\n")
                 .await;
@@ -1348,15 +1389,18 @@ impl DesyncRuntime {
             return false;
         }
         if req.action == "stop_process" {
+            #[cfg(feature = "gui")]
             crate::tray::request_app_exit();
             rt.stop().await;
             rt.control_stop.store(true, Ordering::SeqCst);
             rt.remove_control_file_if_owned();
+            drop(rt);
             let _ = writer.write_all(b"{\"ok\":true}\n").await;
             let _ = writer.flush().await;
             return true;
         }
         let resp = rt.handle_ipc_action(&req.action, req.payload).await;
+        drop(rt);
         let mut out = serde_json::to_string(&resp)
             .unwrap_or_else(|_| "{\"ok\":false,\"error\":\"encode_error\"}".to_string());
         out.push('\n');
@@ -1365,7 +1409,13 @@ impl DesyncRuntime {
         false
     }
 
-    /// Собрать полный снимок состояния для GUI.
+    /// Проверить, поступил ли запрос на полное завершение процесса по Control-IPC (`stop --exit`).
+    #[inline]
+    pub fn is_control_stopped(&self) -> bool {
+        self.control_stop.load(Ordering::Acquire)
+    }
+
+    /// Собрать полный снимок состояния для GUI и CLI.
     pub async fn snapshot(&self) -> UiSnapshot {
         let running = self.running.load(Ordering::Relaxed);
         let active_mode = self.active_mode_label.read().await.clone();
@@ -1399,7 +1449,7 @@ impl DesyncRuntime {
 
         UiSnapshot {
             running,
-            is_admin: crate::tray::is_running_as_admin(),
+            is_admin: is_running_as_admin(),
             active_mode,
             uptime_sec,
             active_connections: self.counters.active_connections.load(Ordering::Relaxed),
@@ -1749,7 +1799,7 @@ impl DesyncRuntime {
                 crate::flows::clear_finished_flows();
                 serde_json::to_value(self.snapshot().await).unwrap_or_default()
             }
-            "toggle_running" => {
+            "toggle_running" | "toggle" => {
                 if self.running.load(Ordering::Relaxed) {
                     self.stop().await;
                 } else {
@@ -1757,12 +1807,21 @@ impl DesyncRuntime {
                 }
                 serde_json::to_value(self.snapshot().await).unwrap_or_default()
             }
-            "start_service" => {
+            "start_service" | "start" => {
                 let _ = self.start().await;
                 serde_json::to_value(self.snapshot().await).unwrap_or_default()
             }
-            "stop_service" => {
+            "stop_service" | "stop" => {
                 self.stop().await;
+                serde_json::to_value(self.snapshot().await).unwrap_or_default()
+            }
+            "reload_matcher" => {
+                self.persist_and_recompile().await;
+                self.push_log(
+                    "info",
+                    "system",
+                    "Списки доменов и правила десинхронизации перезагружены",
+                );
                 serde_json::to_value(self.snapshot().await).unwrap_or_default()
             }
             "set_capture_mode" => {
@@ -2197,7 +2256,7 @@ impl DesyncRuntime {
                 }
                 serde_json::to_value(self.snapshot().await).unwrap_or_default()
             }
-            "pin_domain_recipe" => {
+            "pin_domain_recipe" | "pin_domain" => {
                 if let (Some(host), Some(rid)) = (
                     payload.get("host").and_then(|v| v.as_str()),
                     payload.get("recipe_id").and_then(|v| v.as_u64()),
@@ -2211,6 +2270,109 @@ impl DesyncRuntime {
                     );
                 }
                 serde_json::to_value(self.snapshot().await).unwrap_or_default()
+            }
+            "unpin_domain" => {
+                if let Some(host) = payload.get("host").and_then(|v| v.as_str()) {
+                    let trimmed = host.trim();
+                    if !trimmed.is_empty() {
+                        unpin_domain_recipe(trimmed);
+                        self.push_log(
+                            "info",
+                            "adaptive",
+                            &format!("Снято закрепление рецепта для домена {trimmed}"),
+                        );
+                    }
+                }
+                serde_json::to_value(self.snapshot().await).unwrap_or_default()
+            }
+            "unban_domain" => {
+                if let Some(host) = payload.get("host").and_then(|v| v.as_str()) {
+                    let trimmed = host.trim();
+                    if !trimmed.is_empty() {
+                        unban_domain(trimmed);
+                        self.push_log(
+                            "info",
+                            "adaptive",
+                            &format!("Снята маска ограничений рецептов для домена {trimmed}"),
+                        );
+                    }
+                }
+                serde_json::to_value(self.snapshot().await).unwrap_or_default()
+            }
+            "reset_quic" => {
+                let host = payload
+                    .get("host")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                reset_quic_state(host);
+                let msg = match host {
+                    Some(h) => format!("Сброшено состояние отказов QUIC для домена {h}"),
+                    None => "Сброшено глобальное состояние отказов QUIC".to_string(),
+                };
+                self.push_log("info", "adaptive", &msg);
+                serde_json::json!({ "ok": true, "message": msg })
+            }
+            "get_domains" => {
+                let domains = get_learned_domains_snapshot();
+                serde_json::json!({
+                    "ok": true,
+                    "count": domains.len(),
+                    "domains": domains,
+                })
+            }
+            "export_checkpoint" => {
+                let env = export_adaptive_checkpoint();
+                serde_json::json!({
+                    "ok": true,
+                    "checkpoint": env,
+                })
+            }
+            "import_checkpoint" => {
+                let raw = payload.get("raw").and_then(|v| v.as_str()).unwrap_or("");
+                let only_if_empty = payload
+                    .get("only_if_empty")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                match import_adaptive_checkpoint_bytes(raw.as_bytes(), only_if_empty) {
+                    Ok(report) => {
+                        self.push_log(
+                            "info",
+                            "adaptive",
+                            &format!(
+                                "Импорт чекпоинта адаптивки: applied={}, domains={}, subnets={}",
+                                report.applied, report.domains, report.subnets
+                            ),
+                        );
+                        serde_json::json!({ "ok": true, "report": report })
+                    }
+                    Err(e) => serde_json::json!({ "ok": false, "error": e }),
+                }
+            }
+            "checkpoint_status" => {
+                let status = adaptive_checkpoint_status();
+                serde_json::json!({
+                    "ok": true,
+                    "status": status,
+                })
+            }
+            "engine_diagnostics" => {
+                let diag = get_engine_diagnostics();
+                let route_dna = get_route_dna_snapshot();
+                serde_json::json!({
+                    "ok": true,
+                    "diagnostics": diag,
+                    "route_dna": route_dna,
+                })
+            }
+            "notify_network_changed" => {
+                notify_network_changed();
+                self.push_log(
+                    "info",
+                    "adaptive",
+                    "Сброшены временные кэши и карантин адресов после смены сети",
+                );
+                serde_json::json!({ "ok": true })
             }
             "remove_learned_domain" => {
                 if let Some(host) = payload.get("host").and_then(|v| v.as_str()) {
@@ -2842,7 +3004,7 @@ mod tests {
                 "missing custom profile fallback must log a warning"
             );
 
-            // Explicit post-migration user opt-in to youtube.block_quic = true must NOT be overwritten
+            // Явный выбор пользователя youtube.block_quic = true после миграции не должен перезаписываться
             let snap_opt_in = app
                 .handle_ipc_action(
                     "update_list",

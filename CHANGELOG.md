@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.3.0
+
+### Новые возможности и синхронизация с `tachyon-core v0.7.7-beta.2`
+
+- **Отдельный консольный бинарник `tachyon-desync-cli` (`--no-default-features`)**:
+  - Графический интерфейс (`eframe`, `ksni`) вынесен в Cargo-фичу `gui`; бинарник `tachyon-desync-cli` собирается без GUI-зависимостей (X11/Wayland/OpenGL) и использует нативную консольную подсистему Windows (без `AttachConsole`).
+  - Расширен CLI (общий для `tachyon-desync-cli` и `tachyon-desync`): `diagnose` (комплексный диагноз маршрута, TLS 1.3/1.2, контрольный SNI, QUIC и граница TTL), `ttl --binary` (бинарный поиск хопа), расширенный `probe` (`--ip`, `--sweep`, `--all`, `--max-recipes`, `--192k`, `--verify-bytes`, `--pq-hello`, `--tls12`, `--quic`, `--path`, `--method`), управление базой `AdaptiveBrain` (`domains`, `pin`, `unpin`, `unban`, `relearn`, `reset-brain`, `quic-reset`), версионированные чекпоинты (`checkpoint export|import|status`, запуск `run --checkpoint`), управление списками (`lists`, `lists sync`) и `start`/`stop --exit` с корректным завершением headless-процесса.
+  - В релизных сборках на Windows, Linux и macOS добавлены отдельные пакеты `tachyon-desync-cli`, а также включение CLI-бинарника в `.msi`, `.zip`, `.deb` (с `setcap`) и `.dmg`.
+- **Синхронизация движка десинхронизации с `tachyon-core v0.7.7-beta.2` (`bd9b961`)**:
+  - Расширен набор адаптивных стратегий `AdaptiveBrain` с `28` до **`42` TCP-рецептов** (битовая маска `u64`): добавлены чистые `NoFake` рецепты (`#28–#30`), дозированный `BadSum@2` (`#31–#32`, `#41`), `wsize=1:scale=6` (`#33`, `#40`), `SendEcho` (`#34`), `FakedSplit`/`FakedDisorder` с глубоким `seqovl` (`#35–#36`), непривилегированный `FirstByte` (`#37`), `TcbTeardown` (`#38`) и `PastSeq` (`#39`).
+  - Добавлены новые режимы (`faked_split`, `faked_disorder`, `first_byte`) и методы маскировки (`ip6_routing`, `pastseq`, `randseq`, `tcb_teardown`) в Конструкторе стратегий, обёртке `DesyncConfig` и JSON-экспорте, а также кнопки сброса QUIC и сохранения SHA-256 чекпоинта адаптивки в GUI.
+  - Подтянуты исправления и ускорения апстрима (Desync 3.0 и аудит PR #17): перевод досылки хвоста/disorder на `TCP_REPAIR`, исправление `IPv6 DestOpt2` (`0x7e`) и `IPv6 Routing`, поддержка `QUIC draft-29` / переупорядочивания `CRYPTO` и `STUN 0x0026 PADDING`, адаптивный бандит `UDP/443`, `16k`-карантин адресов (`address_health.rs`), автовосстановление чекпоинтов из `TACHYON_ADAPTIVE_CHECKPOINT_PATHS` и сброс временных кэшей при смене сети.
+- **Сетевой стек `smoltcp` и списки `.trs`**:
+  - Синхронизирован встроенный `vendor/smoltcp` с `tachyon-core v0.7.7-beta.2` (динамические кольцевые буферы, SACK/ZWP, согласование Window Scale через `smol_tcp_window_scale_cap()` при SYN-ACK).
+  - В парсере каталога `.trs` (`src/trs.rs`) поддержаны алиасы полей `title`, `sha256_trs`, `size_trs`.
+
 ## 0.2.46
 
 ### Исправления и улучшения

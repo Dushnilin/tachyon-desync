@@ -624,11 +624,11 @@ impl Controller for Bbr {
         let new_mss = mss.max(1);
         let old_mss = self.mss;
         self.mss = new_mss;
-        if !self.saw_ack && self.cwnd == INIT_CWND_SEGMENTS * old_mss {
+        if !self.saw_ack && self.cwnd == INIT_CWND_SEGMENTS.saturating_mul(old_mss) {
             self.cwnd = INIT_CWND_SEGMENTS.saturating_mul(new_mss);
             self.prior_cwnd = self.cwnd;
-        } else if self.cwnd > self.min_cwnd() {
-            self.cwnd = self.cwnd.max(self.min_cwnd());
+        } else if self.cwnd < self.min_cwnd() {
+            self.cwnd = self.min_cwnd();
         }
     }
 
@@ -866,5 +866,31 @@ mod test {
             "expected max_bw_bps to decay after Startup from {peak_startup_bw}, got {decayed_bw}"
         );
         assert!(decayed_bw >= 150_000 && decayed_bw <= 300_000);
+    }
+
+    #[test]
+    fn set_mss_scales_init_cwnd_and_enforces_min_cwnd_after_ack() {
+        let mut bbr = Bbr::new();
+        assert_eq!(bbr.window(), INIT_CWND_SEGMENTS * DEFAULT_MSS);
+
+        // Before any ACK, cwnd scales proportionally with MSS.
+        bbr.set_mss(1460);
+        assert_eq!(bbr.window(), INIT_CWND_SEGMENTS * 1460);
+
+        // Zero MSS clamps safely to 1 byte.
+        bbr.set_mss(0);
+        assert_eq!(bbr.window(), INIT_CWND_SEGMENTS);
+
+        // After an ACK, increasing MSS must raise cwnd to at least 4 * new_mss.
+        let rtte = rtte_ms(10);
+        bbr.set_mss(1000);
+        bbr.post_transmit(Instant::from_millis(0), 1000);
+        bbr.on_ack(Instant::from_millis(10), 1000, 0, &rtte);
+        bbr.set_mss(4000);
+        assert_eq!(bbr.window(), 16_000);
+
+        // Lowering MSS afterwards must not shrink an already-larger cwnd.
+        bbr.set_mss(1460);
+        assert_eq!(bbr.window(), 16_000);
     }
 }

@@ -3,10 +3,11 @@
     <InstallerPlatform>x64</InstallerPlatform>
     <OutputName>TachyonDesync</OutputName>
     <Cultures>ru-RU</Cultures>
-    <ProductVersion Condition="'$(ProductVersion)' == ''">0.2.28</ProductVersion>
+    <ProductVersion Condition="'$(ProductVersion)' == ''">0.3.0</ProductVersion>
     <BinaryPath Condition="'$(BinaryPath)' == ''">$(MSBuildThisFileDirectory)..\target\x86_64-pc-windows-msvc\release\tachyon-desync.exe</BinaryPath>
+    <CliBinaryPath Condition="'$(CliBinaryPath)' == ''">$(MSBuildThisFileDirectory)..\target\x86_64-pc-windows-msvc\release\tachyon-desync-cli.exe</CliBinaryPath>
     <IconPath Condition="'$(IconPath)' == ''">$(MSBuildThisFileDirectory)..\src\app.ico</IconPath>
-    <DefineConstants>ProductVersion=$(ProductVersion);BinaryPath=$(BinaryPath);IconPath=$(IconPath)</DefineConstants>
+    <DefineConstants>ProductVersion=$(ProductVersion);BinaryPath=$(BinaryPath);CliBinaryPath=$(CliBinaryPath);IconPath=$(IconPath)</DefineConstants>
   </PropertyGroup>
 
   <ItemGroup>

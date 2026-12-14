@@ -133,6 +133,11 @@ fn stage_upstream_desync(manifest_dir: &Path, out_dir: &Path) {
             "crate::crate::upstream_compat::core_config::",
             "crate::upstream_compat::core_config::",
         );
+        content = content.replace("base64::", "crate::upstream_compat::base64::");
+        content = content.replace(
+            "crate::crate::upstream_compat::base64::",
+            "crate::upstream_compat::base64::",
+        );
         content = content.replace("portable_atomic::", "std::sync::atomic::");
 
         let dst_path = out_desync_dir.join(out_name);

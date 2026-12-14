@@ -14,7 +14,12 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpStream, UdpSocket};
-pub use upstream::{AutoTtlReport, DesyncWatchdog, TtlHopProbe};
+pub use upstream::{
+    AdaptiveCheckpointEnvelope, AdaptiveCheckpointImportReport, AdaptiveCheckpointRestoreStatus,
+    AdaptiveCheckpointStatus, AutoTtlReport, DesyncWatchdog,
+    DiagnosticReport as TargetDiagnosticReport, GuiRouteDna, ProbeHttpOptions, ProbeOutcome,
+    TtlHopProbe,
+};
 
 /// Порог верифицированной передачи данных после рукопожатия (32 КиБ) из апстрима.
 pub const MIN_VERIFIED_TRANSFER_BYTES: u64 = upstream::DPI_CAP_WINDOW_BYTES;
@@ -22,8 +27,8 @@ pub const MIN_VERIFIED_TRANSFER_BYTES: u64 = upstream::DPI_CAP_WINDOW_BYTES;
 /// Порог живого продвижения активного потока на лету (256 КиБ) из апстрима `0.5.0`.
 pub const DESYNC_LIVE_PROMOTE_BYTES: u64 = upstream::DESYNC_LIVE_PROMOTE_BYTES;
 
-/// Описание каждого из 28 рецептов апстримного `ADAPTIVE_RECIPES` для отображения в GUI.
-pub const RECIPE_TITLES: [(&str, &str); 28] = [
+/// Описание каждого из 42 рецептов апстримного `ADAPTIVE_RECIPES` для отображения в GUI и CLI.
+pub const RECIPE_TITLES: [(&str, &str); 42] = [
     (
         "r0_fakesplit_md5_midsld",
         "#0 FakeSplit (midsld, MD5 клон ClientHello)",
@@ -136,11 +141,67 @@ pub const RECIPE_TITLES: [(&str, &str); 28] = [
         "r27_ip6_destopt2_fakedisorder",
         "#27 IPv6 DestOpt2 + FakeDisorder + TlsRec (fonts.google.com)",
     ),
+    (
+        "r28_nofake_multidisorder",
+        "#28 NoFake MultiDisorder (чистая сегментация без фейков)",
+    ),
+    (
+        "r29_nofake_7pt_dataphase",
+        "#29 NoFake 7-Point MultiDisorder + DataPhase (прогрев фазы данных)",
+    ),
+    (
+        "r30_nofake_7pt_seqovl5",
+        "#30 NoFake 7-Point MultiSplit + SeqOvl=5 (перекрытие TLS-заголовка)",
+    ),
+    (
+        "r31_badsum_pos2_x4_dataphase",
+        "#31 BadSum@2x4 + 7-Point MultiDisorder + DataPhase",
+    ),
+    (
+        "r32_badsum_pos2_x2_dataphase",
+        "#32 BadSum@2x2 + 7-Point MultiDisorder + DataPhase",
+    ),
+    (
+        "r33_nofake_multidisorder_wsize1_scale6",
+        "#33 NoFake MultiDisorder + wsize=1:scale=6 (ограничение окна ответа)",
+    ),
+    (
+        "r34_sendecho_nofake_multidisorder",
+        "#34 SendEcho x2 + NoFake MultiDisorder (дубликаты на seq=0)",
+    ),
+    (
+        "r35_fakedsplit_seqovl384_tlsrec",
+        "#35 FakedSplit + SeqOvl=384 + TlsRec (MD5, vk.com)",
+    ),
+    (
+        "r36_fakeddisorder_seqovl512_dataphase",
+        "#36 FakedDisorder + SeqOvl=512 + Md5BadAck + DataPhase",
+    ),
+    (
+        "r37_firstbyte_sni_dataphase",
+        "#37 FirstByte (1B PSH=0 + SNI split + DataPhase, без raw-сокетов)",
+    ),
+    (
+        "r38_tcbteardown_7pt_dataphase",
+        "#38 TcbTeardown + 7-Point MultiDisorder + DataPhase (max.ru)",
+    ),
+    (
+        "r39_fakesplit_pastseq_x2",
+        "#39 FakeSplit + PastSeq x2 (sni, gosuslugi.ru)",
+    ),
+    (
+        "r40_tls12_wsize1_scale6_seqovl64",
+        "#40 FakeDisorder + TlsRec + wsize=1:scale=6 + SeqOvl=64 (TLS 1.2)",
+    ),
+    (
+        "r41_ipfrag_badsum_pos2_x4_dataphase",
+        "#41 IPFrag + BadSum@2x4 + FakeDisorder + DataPhase",
+    ),
 ];
 
-const ALL_RECIPES_MASK: u32 = (1u32 << RECIPE_TITLES.len()) - 1;
+const ALL_RECIPES_MASK: u64 = (1u64 << RECIPE_TITLES.len()) - 1;
 
-/// Справочная структура рецепта для GUI.
+/// Справочная структура рецепта для GUI и CLI.
 #[derive(Debug, Clone, Copy)]
 pub struct RecipeSummary {
     pub id: u8,
@@ -148,7 +209,7 @@ pub struct RecipeSummary {
     pub title: &'static str,
 }
 
-pub fn all_recipe_summaries() -> [RecipeSummary; 28] {
+pub fn all_recipe_summaries() -> [RecipeSummary; 42] {
     std::array::from_fn(|i| RecipeSummary {
         id: i as u8,
         code: RECIPE_TITLES[i].0,
@@ -166,6 +227,9 @@ pub enum DesyncPreset {
     Fake,
     FakeSplit,
     FakeDisorder,
+    FakedSplit,
+    FakedDisorder,
+    FirstByte,
     TlsRec,
     MultiSplit,
     MultiDisorder,
@@ -186,6 +250,9 @@ impl DesyncPreset {
             "fake" => Some(Self::Fake),
             "fake_split" | "fakesplit" => Some(Self::FakeSplit),
             "fake_disorder" | "fakedisorder" => Some(Self::FakeDisorder),
+            "faked_split" | "fakedsplit" => Some(Self::FakedSplit),
+            "faked_disorder" | "fakeddisorder" => Some(Self::FakedDisorder),
+            "first_byte" | "firstbyte" => Some(Self::FirstByte),
             "tlsrec" | "tls_rec" => Some(Self::TlsRec),
             "multi_split" | "multisplit" => Some(Self::MultiSplit),
             "multi_disorder" | "multidisorder" => Some(Self::MultiDisorder),
@@ -201,6 +268,14 @@ impl DesyncPreset {
 }
 
 fn default_quic_desync() -> bool {
+    true
+}
+
+fn default_firstbyte_delay_ms() -> u64 {
+    35
+}
+
+fn default_rst_shield() -> bool {
     true
 }
 
@@ -279,6 +354,12 @@ pub struct DesyncConfig {
     pub quic_desync: bool,
     #[serde(default)]
     pub quic_repeats: u32,
+    #[serde(default = "default_firstbyte_delay_ms")]
+    pub firstbyte_delay_ms: u64,
+    #[serde(default)]
+    pub drop_sack: bool,
+    #[serde(default = "default_rst_shield")]
+    pub rst_shield: bool,
 }
 
 impl Default for DesyncConfig {
@@ -313,18 +394,24 @@ impl Default for DesyncConfig {
             block_quic: false,
             quic_desync: true,
             quic_repeats: 0,
+            firstbyte_delay_ms: 35,
+            drop_sack: false,
+            rst_shield: true,
         }
     }
 }
 
 impl DesyncConfig {
-    /// Построить полную конфигурацию GUI из одного из 28 рецептов апстримного `ADAPTIVE_RECIPES`.
+    /// Построить полную конфигурацию GUI/CLI из одного из 42 рецептов апстримного `ADAPTIVE_RECIPES`.
     pub fn from_recipe_id(id: u8) -> Self {
         let idx = (id as usize).min(upstream::ADAPTIVE_RECIPES.len() - 1);
         let r = upstream::ADAPTIVE_RECIPES[idx];
         let mode_str = match r.mode {
             upstream::DesyncMode::FakeSplit => "fake_split",
             upstream::DesyncMode::FakeDisorder => "fake_disorder",
+            upstream::DesyncMode::FakedSplit => "faked_split",
+            upstream::DesyncMode::FakedDisorder => "faked_disorder",
+            upstream::DesyncMode::FirstByte => "first_byte",
             upstream::DesyncMode::MultiSplit => "multi_split",
             upstream::DesyncMode::Split => "split",
             upstream::DesyncMode::Disorder => "disorder",
@@ -345,10 +432,14 @@ impl DesyncConfig {
             upstream::DesyncFooling::HopByHop => "hopbyhop",
             upstream::DesyncFooling::Ip6DestOpt => "ip6_destopt",
             upstream::DesyncFooling::Ip6Ah => "ip6_ah",
+            upstream::DesyncFooling::Ip6Routing => "ip6_routing",
             upstream::DesyncFooling::BadSeqBadAckBadSum => "badseq_badack_badsum",
             upstream::DesyncFooling::Md5BadAck => "md5_badack",
             upstream::DesyncFooling::DataNoAck => "datanoack",
             upstream::DesyncFooling::FinRst => "finrst",
+            upstream::DesyncFooling::PastSeq => "pastseq",
+            upstream::DesyncFooling::RandSeq => "randseq",
+            upstream::DesyncFooling::TcbTeardown => "tcb_teardown",
         };
         let split_pos_str = match r.split_pos {
             upstream::SplitPos::Byte(n) => n.to_string(),
@@ -379,7 +470,7 @@ impl DesyncConfig {
             fake_sni,
             fake_payload_hex: String::new(),
             fake_ttl: 6,
-            repeats: 1,
+            repeats: u32::from(r.repeats.max(1)),
             split_delay_ms: 1,
             seqovl: usize::from(r.seqovl),
             wsize: u32::from(r.wsize),
@@ -397,6 +488,9 @@ impl DesyncConfig {
             block_quic: false,
             quic_desync: true,
             quic_repeats: 0,
+            firstbyte_delay_ms: 35,
+            drop_sack: false,
+            rst_shield: true,
         }
     }
 
@@ -505,6 +599,18 @@ impl DesyncConfig {
                 serde_json::json!(self.quic_repeats.clamp(1, 50)),
             );
         }
+        if self.firstbyte_delay_ms != 35 {
+            obj.insert(
+                "firstbyte_delay_ms".to_string(),
+                serde_json::json!(self.firstbyte_delay_ms),
+            );
+        }
+        if self.drop_sack {
+            obj.insert("drop_sack".to_string(), serde_json::json!(true));
+        }
+        if !self.rst_shield {
+            obj.insert("rst_shield".to_string(), serde_json::json!(false));
+        }
         serde_json::Value::Object(obj)
     }
     pub fn from_preset(preset: DesyncPreset) -> Self {
@@ -540,6 +646,29 @@ impl DesyncConfig {
                 c.fooling = "md5".to_string();
                 c.split_pos = "midsld".to_string();
                 c.tlsrec_first = true;
+            }
+            DesyncPreset::FakedSplit => {
+                c.auto = false;
+                c.mode = "faked_split".to_string();
+                c.fooling = "md5".to_string();
+                c.split_pos = "midsld".to_string();
+                c.tlsrec_first = true;
+                c.seqovl = 384;
+            }
+            DesyncPreset::FakedDisorder => {
+                c.auto = false;
+                c.mode = "faked_disorder".to_string();
+                c.fooling = "md5_badack".to_string();
+                c.split_pos = "midsld".to_string();
+                c.tlsrec_first = false;
+                c.seqovl = 512;
+            }
+            DesyncPreset::FirstByte => {
+                c.auto = false;
+                c.mode = "first_byte".to_string();
+                c.fooling = "autottl".to_string();
+                c.split_pos = "sni".to_string();
+                c.tlsrec_first = false;
             }
             DesyncPreset::TlsRec => {
                 c.auto = false;
@@ -738,6 +867,12 @@ impl DesyncConfig {
         } else {
             0
         };
+        if self.block_quic {
+            u.quic_mode = upstream::QuicMode::Reject;
+        }
+        u.firstbyte_delay_ms = self.firstbyte_delay_ms.min(500);
+        u.drop_sack = self.drop_sack;
+        u.rst_shield = self.rst_shield;
         u
     }
 }
@@ -1480,9 +1615,7 @@ pub fn report_transfer_outcome(
     );
 }
 
-// ============================================================================
 // Структуры и функции инспекции AdaptiveBrain для GUI
-// ============================================================================
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LearnedDomainView {
@@ -1614,6 +1747,57 @@ pub fn get_isp_scoreboard() -> Vec<RecipeScoreView> {
 
 pub fn pin_domain_recipe(host: &str, recipe_id: u8) {
     upstream::engine::gui_pin_domain_recipe(host, recipe_id);
+    flush_persistent_cache();
+}
+
+pub fn unpin_domain_recipe(host: &str) {
+    upstream::engine::gui_unpin_domain(host);
+    flush_persistent_cache();
+}
+
+pub fn unban_domain(host: &str) {
+    upstream::engine::gui_unban_domain(host);
+    flush_persistent_cache();
+}
+
+pub fn reset_quic_state(host: Option<&str>) {
+    upstream::engine::reset_quic_state(host);
+}
+
+pub fn export_adaptive_checkpoint() -> AdaptiveCheckpointEnvelope {
+    upstream::export_adaptive_checkpoint()
+}
+
+pub fn import_adaptive_checkpoint_bytes(
+    raw: &[u8],
+    only_if_empty: bool,
+) -> Result<AdaptiveCheckpointImportReport, String> {
+    let report = upstream::import_adaptive_checkpoint_bytes(raw, only_if_empty)?;
+    flush_persistent_cache();
+    Ok(report)
+}
+
+pub fn restore_checkpoint_from_paths(
+    paths: &[std::path::PathBuf],
+) -> AdaptiveCheckpointRestoreStatus {
+    upstream::restore_checkpoint_from_paths(paths)
+}
+
+pub fn adaptive_checkpoint_status() -> AdaptiveCheckpointStatus {
+    upstream::adaptive_checkpoint_status()
+}
+
+pub fn get_engine_diagnostics() -> serde_json::Value {
+    upstream::gui_snapshot_diagnostics()
+}
+
+pub fn get_route_dna_snapshot() -> Vec<GuiRouteDna> {
+    upstream::gui_snapshot_route_dna()
+}
+
+pub fn notify_network_changed() {
+    let fp = crate::network_state::bump_identity_fingerprint();
+    upstream::on_network_changed(fp);
 }
 
 pub fn remove_learned_domain(host: &str) {
@@ -1717,7 +1901,7 @@ fn pick_best_target_addr(addrs: Vec<SocketAddr>) -> io::Result<SocketAddr> {
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "IP не найден"))
 }
 
-/// Полный генератор и сканер стратегий по домену: тестирует 12 или все 28 рецептов параллельными волнами,
+/// Полный генератор и сканер стратегий по домену: тестирует 12 или все 42 рецепта параллельными волнами,
 /// проверяет полное чтение `> 32 КиБ` (или `> 192 КиБ`) по TLS 1.3 и синтезирует оптимальную конфигурацию.
 pub async fn generate_domain_strategy(
     domain: &str,
@@ -1754,7 +1938,7 @@ async fn generate_domain_strategy_with_mask(
     port: u16,
     scan_all: bool,
     timeout_ms: u64,
-    banned_mask: u32,
+    banned_mask: u64,
     pin_verified: bool,
     stream_verify: bool,
 ) -> io::Result<StrategyGeneratorReport> {
@@ -1775,13 +1959,13 @@ async fn generate_domain_strategy_with_mask(
     let test_ids: Vec<u8> = if scan_all {
         (0..total_recipes).collect()
     } else {
-        let mut base = vec![0u8, 1, 2, 3, 6, 10, 11, 14, 18, 19, 21, 23];
+        let mut base = vec![0u8, 1, 2, 3, 6, 10, 11, 14, 18, 29, 35, 37];
         // Если часть базовых рецептов уже забанена на 32 KiB гейте, добираем незабаненные из полного пула
         for alt in 0..total_recipes {
             if base.len() >= 14 {
                 break;
             }
-            if !base.contains(&alt) && (banned_mask & (1u32 << alt)) == 0 {
+            if !base.contains(&alt) && (banned_mask & (1u64 << alt)) == 0 {
                 base.push(alt);
             }
         }
@@ -1820,10 +2004,10 @@ async fn generate_domain_strategy_with_mask(
         }
     }
 
-    let mut cap_mask = 0u32;
+    let mut cap_mask = 0u64;
     for r in &results {
         if r.block_reason == "cap_16k" && (r.recipe_id as usize) < RECIPE_TITLES.len() {
-            cap_mask |= 1u32 << r.recipe_id;
+            cap_mask |= 1u64 << r.recipe_id;
         }
     }
     let effective_banned = (banned_mask | cap_mask) & ALL_RECIPES_MASK;
@@ -1836,7 +2020,7 @@ async fn generate_domain_strategy_with_mask(
     let best = passed
         .iter()
         .copied()
-        .filter(|r| (effective_banned & (1u32 << r.recipe_id)) == 0)
+        .filter(|r| (effective_banned & (1u64 << r.recipe_id)) == 0)
         .min_by_key(|r| r.rtt_ms)
         .or_else(|| passed.iter().copied().min_by_key(|r| r.rtt_ms));
 
@@ -1864,7 +2048,7 @@ async fn generate_domain_strategy_with_mask(
     };
     let (best_recipe_id, recommended_config, diagnosis) = if let Some(win) = best {
         let saved_mask = if pin_verified {
-            effective_banned & !(1u32 << win.recipe_id)
+            effective_banned & !(1u64 << win.recipe_id)
         } else {
             effective_banned
         };
@@ -2160,27 +2344,274 @@ pub async fn run_services_health_check(active_cfg: &DesyncConfig) -> Vec<Service
 
 /// Авто-калибровка оптимального `TTL` для фейковых пакетов (`fake_ttl` / `udp_fake_ttl`) через апстримный зонд `tachyon-core`.
 pub async fn calibrate_optimal_ttl(domain: &str, port: u16) -> io::Result<AutoTtlReport> {
+    calibrate_optimal_ttl_with_options(domain, None, port, false, 1600).await
+}
+
+pub async fn calibrate_optimal_ttl_with_options(
+    domain: &str,
+    ip_override: Option<IpAddr>,
+    port: u16,
+    binary: bool,
+    timeout_ms: u64,
+) -> io::Result<AutoTtlReport> {
     let clean = sanitize_domain_input(domain);
     let target = if clean.is_empty() {
         "www.youtube.com"
     } else {
         clean
     };
-    let addrs = crate::outbound::dial::resolve(target, port).await?;
-    let dst = addrs
-        .iter()
-        .find(|a| a.is_ipv4())
-        .or_else(|| addrs.first())
-        .copied()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "IP не найден"))?;
+    let dst = if let Some(ip) = ip_override {
+        SocketAddr::new(ip, port)
+    } else {
+        let addrs = crate::outbound::dial::resolve(target, port).await?;
+        addrs
+            .iter()
+            .find(|a| a.is_ipv4())
+            .or_else(|| addrs.first())
+            .copied()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "IP не найден"))?
+    };
+    let wait = Duration::from_millis(timeout_ms.clamp(500, 10_000));
+    let up_cfg = DesyncConfig::default().to_upstream();
+    if binary {
+        Ok(upstream::calibrate_ttl_hops_binary(dst, target, &up_cfg, wait).await)
+    } else {
+        Ok(upstream::calibrate_ttl_hops(dst, target, &up_cfg, wait).await)
+    }
+}
 
-    Ok(upstream::calibrate_ttl_hops(
-        dst,
-        target,
-        &DesyncConfig::default().to_upstream(),
-        Duration::from_millis(1600),
+/// Комплексная диагностика пути до домена (TLS 1.3 / TLS 1.2 / контрольный SNI / QUIC / TTL-граница / рекомендации).
+pub async fn diagnose_domain(
+    domain: &str,
+    ip_override: Option<IpAddr>,
+    port: u16,
+    timeout_ms: u64,
+) -> io::Result<TargetDiagnosticReport> {
+    let clean = sanitize_domain_input(domain);
+    if clean.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Укажите доменное имя для диагностики",
+        ));
+    }
+    let dst = if let Some(ip) = ip_override {
+        SocketAddr::new(ip, port)
+    } else {
+        let addrs = crate::outbound::dial::resolve(clean, port).await?;
+        pick_best_target_addr(addrs)?
+    };
+    let wait = Duration::from_millis(timeout_ms.clamp(800, 15_000));
+    Ok(
+        upstream::diagnose_target_blocking(
+            dst,
+            clean,
+            &DesyncConfig::default().to_upstream(),
+            wait,
+        )
+        .await,
     )
-    .await)
+}
+
+/// Расширенные параметры зонда (паритет с `tachyon-core desync probe`).
+#[derive(Debug, Clone)]
+pub struct AdvancedProbeOptions {
+    pub domain: String,
+    pub ip_override: Option<IpAddr>,
+    pub port: u16,
+    pub recipe_id: Option<u8>,
+    pub sweep: bool,
+    pub max_recipes: usize,
+    pub stream_192k: bool,
+    pub verify_bytes: Option<usize>,
+    pub pq_hello: bool,
+    pub tls12: bool,
+    pub quic: bool,
+    pub path: Option<String>,
+    pub method: Option<String>,
+    pub timeout_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AdvancedProbeEntry {
+    pub recipe_id: Option<u8>,
+    pub recipe_code: String,
+    pub recipe_title: String,
+    pub ok: bool,
+    pub verified_32k: bool,
+    pub rtt_ms: u32,
+    pub rx_wire_bytes: usize,
+    pub rx_app_bytes: usize,
+    pub block_reason: String,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AdvancedProbeReport {
+    pub domain: String,
+    pub resolved_ip: String,
+    pub protocol: String,
+    pub passed_count: usize,
+    pub total_tested: usize,
+    pub best_recipe_id: Option<u8>,
+    pub entries: Vec<AdvancedProbeEntry>,
+}
+
+pub async fn run_advanced_probe(opts: &AdvancedProbeOptions) -> io::Result<AdvancedProbeReport> {
+    let clean = sanitize_domain_input(&opts.domain);
+    if clean.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Укажите доменное имя для проверки",
+        ));
+    }
+    let dst = if let Some(ip) = opts.ip_override {
+        SocketAddr::new(ip, opts.port)
+    } else {
+        let addrs = crate::outbound::dial::resolve(clean, opts.port).await?;
+        pick_best_target_addr(addrs)?
+    };
+    let wait = Duration::from_millis(opts.timeout_ms.clamp(500, 15_000));
+
+    if opts.quic {
+        let up_cfg = DesyncConfig::default().to_upstream();
+        let out = upstream::probe_desync_quic(dst, clean, &up_cfg, wait).await;
+        let ok = out.ok;
+        return Ok(AdvancedProbeReport {
+            domain: clean.to_string(),
+            resolved_ip: dst.to_string(),
+            protocol: "quic".to_string(),
+            passed_count: usize::from(ok),
+            total_tested: 1,
+            best_recipe_id: None,
+            entries: vec![AdvancedProbeEntry {
+                recipe_id: None,
+                recipe_code: "quic_initial".to_string(),
+                recipe_title: "QUIC Initial UDP".to_string(),
+                ok,
+                verified_32k: out.verified_32k,
+                rtt_ms: out.rtt_ms,
+                rx_wire_bytes: out.rx_wire_bytes,
+                rx_app_bytes: out.rx_app_bytes,
+                block_reason: out.block_reason,
+                detail: out.detail,
+            }],
+        });
+    }
+
+    let base_up_cfg = DesyncConfig::default().to_upstream();
+    let recipe_ids: Vec<u8> = if let Some(rid) = opts.recipe_id {
+        vec![rid.min((RECIPE_TITLES.len() - 1) as u8)]
+    } else if opts.sweep {
+        let mut ids: Vec<u8> = upstream::candidate_recipes_for_probe(
+            clean,
+            Some(dst),
+            &base_up_cfg,
+            opts.max_recipes.clamp(1, RECIPE_TITLES.len()),
+        )
+        .into_iter()
+        .map(|r| r.id)
+        .collect();
+        if ids.is_empty() {
+            ids = (0..RECIPE_TITLES.len().min(opts.max_recipes.max(1)) as u8).collect();
+        }
+        ids
+    } else {
+        let mut ids: Vec<u8> =
+            upstream::candidate_recipes_for_probe(clean, Some(dst), &base_up_cfg, 12)
+                .into_iter()
+                .map(|r| r.id)
+                .collect();
+        if ids.is_empty() {
+            ids = vec![0, 1, 2, 3, 6, 10, 11, 14, 18, 29, 35, 37];
+        }
+        ids
+    };
+
+    let http_opts = ProbeHttpOptions {
+        path: opts.path.clone(),
+        method: opts.method.clone(),
+        verify_bytes: opts.verify_bytes.map(|v| v.clamp(4096, 524_288)),
+        ..Default::default()
+    };
+
+    let mut entries = Vec::with_capacity(recipe_ids.len());
+    for chunk in recipe_ids.chunks(6) {
+        let mut handles = Vec::with_capacity(chunk.len());
+        for &rid in chunk {
+            let idx = (rid as usize).min(RECIPE_TITLES.len() - 1);
+            let (code, title) = RECIPE_TITLES[idx];
+            let up_cfg = DesyncConfig::from_recipe_id(rid).to_upstream();
+            let recipe = upstream::ADAPTIVE_RECIPES.get(idx).copied();
+            let host_owned = clean.to_string();
+            let http_c = http_opts.clone();
+            let tls12 = opts.tls12;
+            let stream_192k = opts.stream_192k;
+            let pq_hello = opts.pq_hello;
+            handles.push(tokio::spawn(async move {
+                let out = if tls12 {
+                    upstream::probe_desync_tls12(dst, &host_owned, recipe, &up_cfg, wait).await
+                } else {
+                    upstream::probe_desync_https_with_opts_and_hello(
+                        dst,
+                        &host_owned,
+                        recipe,
+                        &up_cfg,
+                        wait,
+                        stream_192k,
+                        pq_hello,
+                        &http_c,
+                    )
+                    .await
+                };
+                let ok = if tls12 {
+                    out.ok
+                } else {
+                    out.ok && out.verified_32k
+                };
+                AdvancedProbeEntry {
+                    recipe_id: Some(rid),
+                    recipe_code: code.to_string(),
+                    recipe_title: title.to_string(),
+                    ok,
+                    verified_32k: out.verified_32k,
+                    rtt_ms: out.rtt_ms,
+                    rx_wire_bytes: out.rx_wire_bytes,
+                    rx_app_bytes: out.rx_app_bytes,
+                    block_reason: out.block_reason,
+                    detail: out.detail,
+                }
+            }));
+        }
+        for h in handles {
+            if let Ok(entry) = h.await {
+                entries.push(entry);
+            }
+        }
+    }
+
+    let passed_count = entries.iter().filter(|e| e.ok).count();
+    let total_tested = entries.len();
+    let best_recipe_id = entries
+        .iter()
+        .filter(|e| e.ok)
+        .min_by_key(|e| e.rtt_ms)
+        .and_then(|e| e.recipe_id);
+
+    Ok(AdvancedProbeReport {
+        domain: clean.to_string(),
+        resolved_ip: dst.to_string(),
+        protocol: if opts.tls12 {
+            "tls12".to_string()
+        } else if opts.pq_hello {
+            "tls13-pq".to_string()
+        } else {
+            "tls13".to_string()
+        },
+        passed_count,
+        total_tested,
+        best_recipe_id,
+        entries,
+    })
 }
 
 #[cfg(test)]
@@ -2199,7 +2630,7 @@ mod tests {
         remove_learned_domain("googlevideo-desync-unit.com");
 
         // Симулируем кандидата от авто-переобучения с сохранённой маской забаненных рецептов (#0 и #1)
-        let initial_mask: u32 = (1 << 0) | (1 << 1);
+        let initial_mask: u64 = (1 << 0) | (1 << 1);
         upstream::engine::gui_set_learned_candidate(host, 3, initial_mask, false);
         assert_eq!(upstream::engine::gui_get_banned_mask(host), initial_mask);
 
@@ -2475,7 +2906,7 @@ mod tests {
         let client = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let target_443 = SocketAddr::new(server.local_addr().unwrap().ip(), 443);
 
-        // With quic_desync = false, to_upstream must disable quic_desync and send_udp_fakes_same_tuple emits 0 packets
+        // При quic_desync = false to_upstream должен отключать quic_desync, а send_udp_fakes_same_tuple отправлять 0 пакетов
         cfg.quic_desync = false;
         assert!(!cfg.to_upstream().quic_desync);
         send_udp_fakes_same_tuple(&client, target_443, &cfg)
@@ -2512,12 +2943,15 @@ mod tests {
     }
 
     #[test]
-    fn recipes_28_and_new_foolings_sync_with_upstream() {
-        assert_eq!(RECIPE_TITLES.len(), 28);
+    fn recipes_42_and_new_foolings_sync_with_upstream() {
+        assert_eq!(RECIPE_TITLES.len(), upstream::ADAPTIVE_RECIPES.len());
+        assert_eq!(RECIPE_TITLES.len(), 42);
         let summaries = all_recipe_summaries();
-        assert_eq!(summaries.len(), 28);
+        assert_eq!(summaries.len(), 42);
         assert_eq!(summaries[27].id, 27);
         assert_eq!(summaries[27].code, "r27_ip6_destopt2_fakedisorder");
+        assert_eq!(summaries[41].id, 41);
+        assert_eq!(summaries[41].code, "r41_ipfrag_badsum_pos2_x4_dataphase");
 
         let r24 = DesyncConfig::from_recipe_id(24);
         assert_eq!(r24.mode, "fake_disorder");
@@ -2546,14 +2980,46 @@ mod tests {
             upstream::DesyncFooling::Ip6DestOpt
         );
 
+        let r35 = DesyncConfig::from_recipe_id(35);
+        assert_eq!(r35.mode, "faked_split");
+        assert_eq!(r35.seqovl, 384);
+        assert_eq!(r35.to_upstream().mode, upstream::DesyncMode::FakedSplit);
+
+        let r36 = DesyncConfig::from_recipe_id(36);
+        assert_eq!(r36.mode, "faked_disorder");
+        assert_eq!(r36.seqovl, 512);
+        assert_eq!(r36.to_upstream().mode, upstream::DesyncMode::FakedDisorder);
+
+        let r37 = DesyncConfig::from_recipe_id(37);
+        assert_eq!(r37.mode, "first_byte");
+        assert_eq!(r37.to_upstream().mode, upstream::DesyncMode::FirstByte);
+
+        let r38 = DesyncConfig::from_recipe_id(38);
+        assert_eq!(r38.fooling, "tcb_teardown");
+        assert_eq!(
+            r38.to_upstream().fooling,
+            upstream::DesyncFooling::TcbTeardown
+        );
+
+        let r39 = DesyncConfig::from_recipe_id(39);
+        assert_eq!(r39.fooling, "pastseq");
+        assert_eq!(r39.repeats, 2);
+        assert_eq!(r39.to_upstream().fooling, upstream::DesyncFooling::PastSeq);
+
         for (alias, expected) in [
             ("ip6_destopt", upstream::DesyncFooling::Ip6DestOpt),
             ("destopt", upstream::DesyncFooling::Ip6DestOpt),
             ("destopt2", upstream::DesyncFooling::Ip6DestOpt),
             ("ip6_ah", upstream::DesyncFooling::Ip6Ah),
             ("ah", upstream::DesyncFooling::Ip6Ah),
+            ("ip6_routing", upstream::DesyncFooling::Ip6Routing),
+            ("ip6routing", upstream::DesyncFooling::Ip6Routing),
             ("finrst", upstream::DesyncFooling::FinRst),
             ("fin_rst", upstream::DesyncFooling::FinRst),
+            ("pastseq", upstream::DesyncFooling::PastSeq),
+            ("randseq", upstream::DesyncFooling::RandSeq),
+            ("tcb_teardown", upstream::DesyncFooling::TcbTeardown),
+            ("tcbteardown", upstream::DesyncFooling::TcbTeardown),
         ] {
             let cfg = DesyncConfig {
                 auto: false,
@@ -2605,5 +3071,29 @@ mod tests {
         assert!(up_bad.udp_fake_payload.is_none());
         assert!(up_bad.udp_out_range.is_none());
         assert!(!up_bad.udp_keep_socket);
+    }
+
+    #[test]
+    fn checkpoint_export_import_and_unpin_unban_roundtrip() {
+        let _guard = crate::clash_state::test_guard().blocking_lock();
+        let host = "checkpoint-unit-test.example";
+        remove_learned_domain(host);
+
+        pin_domain_recipe(host, 35);
+        let env = export_adaptive_checkpoint();
+        assert!(env.entry_count >= 1);
+        let raw = serde_json::to_vec(&env).expect("serialize checkpoint");
+
+        unpin_domain_recipe(host);
+        unban_domain(host);
+        remove_learned_domain(host);
+
+        let report =
+            import_adaptive_checkpoint_bytes(&raw, false).expect("import valid checkpoint");
+        assert!(report.applied);
+        assert!(report.domains >= 1);
+        assert!(adaptive_checkpoint_status().schema_version >= 1);
+
+        remove_learned_domain(host);
     }
 }

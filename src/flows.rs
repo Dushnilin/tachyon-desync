@@ -130,7 +130,7 @@ pub fn register_flow(
     FlowGuard { record }
 }
 
-/// Получить снимок всех отслеживаемых потоков (новые и активные — сверху).
+/// Получить снимок всех отслеживаемых потоков (новые и активные сверху).
 pub fn snapshot_flows() -> Vec<LiveFlowSnapshot> {
     let Ok(guard) = flow_ring().lock() else {
         return Vec::new();
@@ -399,8 +399,9 @@ mod tests {
             assert_eq!(n, 900);
             // Сервер отвечает 22 КиБ (101 Switching Protocols + Discord Gateway READY в окне 14..32 КиБ)
             server_app.write_all(&vec![0x42u8; 22_528]).await.unwrap();
-            // Затем WebSocket штатно простаивает > 3.1 с без новых сообщений (превышая старый порог 2.5 с!)
-            tokio::time::sleep(Duration::from_millis(3100)).await;
+            // Затем WebSocket штатно простаивает > 3.6 с (6+ тихих тиков по 500 мс после ответа),
+            // чтобы DesyncWatchdog исключил подтверждённую паузу keep-alive из active_elapsed
+            tokio::time::sleep(Duration::from_millis(3600)).await;
             let _ = server_app.shutdown().await;
         });
 

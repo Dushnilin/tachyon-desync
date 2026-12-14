@@ -288,7 +288,7 @@ mod imp {
         TH32CS_SNAPPROCESS,
     };
 
-    // Примечание: мы принципиально НЕ импортируем и НЕ вызываем `OpenProcess`,
+    // `OpenProcess` намеренно не импортируется и не вызывается,
     // чтобы не триггерить `ObRegisterCallbacks` ядерных античитов (RICOCHET / randgrid.sys,
     // EasyAntiCheat, BattlEye, Vanguard). Имя `.exe` по PID определяется исключительно
     // через снимок таблицы процессов `CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)`.

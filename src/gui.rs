@@ -1,6 +1,6 @@
 //! Нативный аппаратно-ускоренный графический интерфейс `Tachyon Desync` (GPU / `eframe` + `egui`).
 //!
-//! Работает напрямую поверх видеокарты (OpenGL / `glow`) в строгой миниатюрной теме GPUI / Zed Dark
+//! Работает напрямую поверх видеокарты (OpenGL / `glow`) в компактной тёмной графитовой теме
 //! без использования WebView2, браузерных процессов и локального HTTP-сервера.
 
 use crate::desync::{
@@ -28,7 +28,7 @@ use std::time::{Duration, Instant};
 
 const HISTORY_LEN: usize = 60;
 
-// Строгая графитовая шкала нейтралей (Graphite Dark Ramp — без цветного тумана на поверхностях)
+// Графитовая шкала нейтралей (без цветного оттенка на поверхностях)
 const BG_DEEPEST: Color32 = Color32::from_rgb(15, 15, 16);
 const BG_CANVAS: Color32 = Color32::from_rgb(20, 20, 21);
 const BG_PANEL: Color32 = Color32::from_rgb(25, 25, 27);
@@ -359,7 +359,7 @@ pub struct TachyonGuiApp {
     show_scoreboard_in_logs: bool,
     log_copied_toast_until: Option<Instant>,
 
-    // Компоненты gpui-kit: темы, Command Palette (Ctrl+K), стек Toast-уведомлений
+    // Встроенные компоненты UI: темы, Command Palette (Ctrl+K), стек Toast-уведомлений
     theme_preset: GpuiThemePreset,
     theme_configured: bool,
     cmd_palette_open: bool,
@@ -1041,7 +1041,7 @@ impl TachyonGuiApp {
             });
     }
 
-    // Компонент `kbd.rs` из gpui-kit: компактная плашка горячей клавиши (Ctrl+K, Esc, Enter)
+    // Компактная плашка горячей клавиши (Ctrl+K, Esc, Enter)
     fn kbd_badge(ui: &mut egui::Ui, shortcut: &str) {
         let tk = active_tokens();
         Frame::new()
@@ -1059,7 +1059,7 @@ impl TachyonGuiApp {
             });
     }
 
-    // Компонент `tag.rs` из gpui-kit: семантический тег с приглушённой заливкой и рамкой 1px
+    // Семантический тег с приглушённой заливкой и рамкой 1px
     fn semantic_tag(ui: &mut egui::Ui, text: &str, fg: Color32) {
         let bg = Color32::from_rgba_unmultiplied(fg.r(), fg.g(), fg.b(), 26);
         let border = Color32::from_rgba_unmultiplied(fg.r(), fg.g(), fg.b(), 88);
@@ -1073,7 +1073,7 @@ impl TachyonGuiApp {
             });
     }
 
-    // Компонент `switch.rs` из gpui-kit: капсульный тумблер 26x14px с ползунком
+    // Капсульный тумблер 26x14px с ползунком
     fn gpui_switch(ui: &mut egui::Ui, on: &mut bool, label: &str) -> egui::Response {
         let tk = active_tokens();
         ui.horizontal(|ui| {
@@ -1209,10 +1209,10 @@ impl TachyonGuiApp {
                 self.about_modal_open = true;
             }
 
-            // 2. Справа налево: кнопки [✕] [□] [—] + [Выход] [RU/EN] [О программе],
-            //    а всё оставшееся пространство между [T] и [О программе] — зона перетаскивания.
+            // Справа налево: кнопки управления окном + [Выход] [RU/EN] [О программе],
+            // а оставшееся пространство между [T] и [О программе] служит зоной перетаскивания.
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                // Кнопка Закрыть [✕] (сворачивает в трей, если включено «В трей», иначе останавливает и закрывает)
+                // Кнопка закрытия (сворачивает в трей при включённой опции «В трей», иначе останавливает и закрывает)
                 let (close_rect, close_resp) =
                     ui.allocate_exact_size(Vec2::new(28.0, 22.0), Sense::click());
                 if close_resp.hovered() {
@@ -1323,7 +1323,7 @@ impl TachyonGuiApp {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!is_maximized));
                 }
 
-                // Кнопка Свернуть на панель задач [—]
+                // Кнопка сворачивания на панель задач
                 let (min_rect, min_resp) =
                     ui.allocate_exact_size(Vec2::new(28.0, 22.0), Sense::click());
                 if min_resp.hovered() {
@@ -1385,7 +1385,7 @@ impl TachyonGuiApp {
                     self.dispatch_ipc("set_language", serde_json::json!({ "language": next_lang }));
                 }
 
-                // Селектор темы оформления gpui-kit (Graphite / Ayu Dark / TokyoNight / Catppuccin / Gruvbox)
+                // Селектор темы оформления (Graphite / Ayu Dark / TokyoNight / Catppuccin / Gruvbox)
                 let theme_tip = if is_en {
                     "Cycle gpui-kit theme preset (Graphite / Ayu Dark / TokyoNight / Catppuccin / Gruvbox)"
                 } else {
@@ -1408,7 +1408,7 @@ impl TachyonGuiApp {
                     self.set_theme_preset(GpuiThemePreset::from_u8(next_idx));
                 }
 
-                // Кнопка вызова Command Palette (Ctrl+K) из gpui-kit
+                // Кнопка вызова Command Palette (Ctrl+K)
                 let cmd_tip = if is_en {
                     "Open Command Palette (Ctrl+K / F1)"
                 } else {
@@ -1812,9 +1812,9 @@ impl TachyonGuiApp {
             let cur_strat_display = match cur_strat.as_str() {
                 "auto" => {
                     if is_en {
-                        "Auto (28 recipes)".to_string()
+                        "Auto (42 recipes)".to_string()
                     } else {
-                        "Авто (28 рецептов)".to_string()
+                        "Авто (42 рецепта)".to_string()
                     }
                 }
                 "direct" => {
@@ -1928,9 +1928,9 @@ impl TachyonGuiApp {
                                 (
                                     "auto",
                                     if is_en {
-                                        "Auto (28 recipes)"
+                                        "Auto (42 recipes)"
                                     } else {
-                                        "Авто (28 рецептов)"
+                                        "Авто (42 рецепта)"
                                     },
                                 ),
                                 (
@@ -2010,7 +2010,7 @@ impl TachyonGuiApp {
 
             ui.add_space(4.0);
 
-            // Строка 4: Навигационные вкладки (активное состояние — спокойный шаг поверхности + рамка без цветной заливки)
+            // Навигационные вкладки (активное состояние: шаг поверхности + рамка без цветной заливки)
             let live_cnt = self.snap.live_flows.iter().filter(|f| f.active).count();
             let lists_cnt = self.snap.config.lists.iter().filter(|l| l.enabled).count();
             let apps_cnt = self.snap.config.selected_apps.len();
@@ -2237,7 +2237,7 @@ impl TachyonGuiApp {
             });
         });
 
-        // 2. 60-секундный график телеметрии (первый визуальный акцент — Moment 1)
+        // 60-секундный график телеметрии
         Self::panel_frame().show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(
@@ -3281,7 +3281,7 @@ impl TachyonGuiApp {
         let plot_h = (rect.height() - pad_top - pad_bot).max(12.0);
         let step_x = rect.width() / (HISTORY_LEN.saturating_sub(1).max(1) as f32);
 
-        // Один акцент на график (unslop Details Pass): ведущая серия в ACCENT, вторая — в нейтральном шаге
+        // Один акцент на график: ведущая серия в ACCENT, вторая в нейтральном тоне
         if self.chart_mode == ChartMode::Traffic {
             let mut max_val = 1024.0_f64;
             for pt in &self.telemetry {
@@ -3412,7 +3412,7 @@ impl TachyonGuiApp {
                 });
             });
 
-            // Шапка сортировки колонок DataTable (из gpui-kit/src/table/data_table.rs) + поиск
+            // Шапка сортировки колонок таблицы и строка поиска
             ui.horizontal(|ui| {
                 let hint = if is_en {
                     "Filter by .exe, domain or IP"
@@ -3851,7 +3851,7 @@ impl TachyonGuiApp {
 
         let total_recipes = self.snap.recipes_catalog.len();
 
-        // 1. Панель генератора стратегий (28 рецептов)
+        // 1. Панель генератора стратегий (42 рецепта)
         Self::panel_frame().show(ui, |ui| {
             ui.label(
                 RichText::new(if is_en {
@@ -3940,7 +3940,7 @@ impl TachyonGuiApp {
                 Self::gpui_switch(ui, &mut self.probe_stream_192k, sv_lbl);
             });
 
-            // Если выполнена авто-калибровка TTL — отображаем компактную шкалу хопов 2..10 (один акцент на найденном хопе)
+            // При выполненной авто-калибровке TTL отображаем шкалу хопов 2..10 с акцентом на найденном хопе
             let ttl_rep_opt = self.ttl_calib_report.lock().ok().and_then(|g| g.clone());
             if let Some(ref tr) = ttl_rep_opt {
                 Self::card_frame(true).show(ui, |ui| {
@@ -4069,6 +4069,61 @@ impl TachyonGuiApp {
                         },
                         "adaptive_cache.json",
                     );
+                }
+                let rst_quic_lbl = if is_en {
+                    "Reset QUIC"
+                } else {
+                    "Сбросить QUIC"
+                };
+                if ui
+                    .small_button(RichText::new(rst_quic_lbl).size(10.0))
+                    .on_hover_text(if is_en {
+                        "Reset QUIC/UDP-443 failover state for all hosts"
+                    } else {
+                        "Сбросить состояние отказов QUIC (UDP/443) для всех хостов"
+                    })
+                    .clicked()
+                {
+                    self.dispatch_ipc("reset_quic", serde_json::json!({}));
+                    self.push_toast(
+                        ToastKind::Info,
+                        if is_en {
+                            "QUIC state reset"
+                        } else {
+                            "Состояние QUIC сброшено"
+                        },
+                        "UDP/443",
+                    );
+                }
+                let cp_lbl = if is_en {
+                    "Save Checkpoint"
+                } else {
+                    "Сохранить чекпоинт"
+                };
+                if ui
+                    .small_button(RichText::new(cp_lbl).size(10.0))
+                    .on_hover_text(if is_en {
+                        "Export signed SHA-256 adaptive checkpoint to data directory"
+                    } else {
+                        "Сохранить версионированный SHA-256 чекпоинт адаптивки в каталог данных"
+                    })
+                    .clicked()
+                {
+                    let cp_path = self.rt.data_dir().join("adaptive_checkpoint.json");
+                    let env = crate::desync::export_adaptive_checkpoint();
+                    if let Ok(pretty) = serde_json::to_string_pretty(&env)
+                        && std::fs::write(&cp_path, pretty).is_ok()
+                    {
+                        self.push_toast(
+                            ToastKind::Success,
+                            if is_en {
+                                format!("Checkpoint saved ({} entries)", env.entry_count)
+                            } else {
+                                format!("Чекпоинт сохранён (записей: {})", env.entry_count)
+                            },
+                            cp_path.display().to_string(),
+                        );
+                    }
                 }
             });
 
@@ -4304,7 +4359,7 @@ impl TachyonGuiApp {
                 }
             }
 
-            // Визуальная анатомия разреза пакета TLS 1.3 ClientHello (Moment 2)
+            // Диаграмма фрагментации TLS 1.3 ClientHello
             self.draw_packet_slicer(ui);
         });
 
@@ -4597,14 +4652,14 @@ impl TachyonGuiApp {
                         format!("Профиль удалён: {pname}")
                     },
                     if is_en {
-                        "Linked lists reverted to Auto (28 recipes)"
+                        "Linked lists reverted to Auto (42 recipes)"
                     } else {
                         "Привязанные списки переключены обратно на Авто"
                     },
                 );
             }
 
-            // Выбор шаблона из 28 рецептов
+            // Выбор шаблона из 42 рецептов
             ui.horizontal(|ui| {
                 ui.label(
                     RichText::new(if is_en { "Template:" } else { "Шаблон:" })
@@ -4660,6 +4715,9 @@ impl TachyonGuiApp {
                             for m in [
                                 "fake_split",
                                 "fake_disorder",
+                                "faked_split",
+                                "faked_disorder",
+                                "first_byte",
                                 "multi_split",
                                 "multi_disorder",
                                 "pad_encap",
@@ -4703,7 +4761,11 @@ impl TachyonGuiApp {
                                 "hopbyhop",
                                 "ip6_destopt",
                                 "ip6_ah",
+                                "ip6_routing",
                                 "finrst",
+                                "pastseq",
+                                "randseq",
+                                "tcb_teardown",
                             ] {
                                 if ui
                                     .selectable_label(self.builder_cfg.fooling == f, f)
@@ -5076,7 +5138,7 @@ impl TachyonGuiApp {
         });
     }
 
-    // Moment 2: Диаграмма срезов TLS 1.3 ClientHello (нейтральные сегменты + один акцент на инжектируемом срезе)
+    // Диаграмма срезов TLS 1.3 ClientHello (нейтральные сегменты и один акцент на инжектируемом срезе)
     fn draw_packet_slicer(&self, ui: &mut egui::Ui) {
         let p = &self.packet_preview;
         let cfg = &self.builder_cfg;
@@ -5111,7 +5173,7 @@ impl TachyonGuiApp {
                     cfg.mode.as_str(),
                     "fake_split" | "fake_disorder" | "multi_disorder" | "fake"
                 );
-                // (text, is_accented)
+                // (подпись, с акцентом)
                 let mut blocks: Vec<(String, bool)> = Vec::new();
                 if has_tlsrec {
                     blocks.push((format!("TLSRec @{}", p.sni_ext_offset), false));
@@ -8985,7 +9047,7 @@ impl TachyonGuiApp {
         }
     }
 
-    // Нижняя приборная панель StatusBar (left / center / right из gpui-kit/src/status_bar.rs)
+    // Нижняя строка состояния StatusBar (левая, центральная и правая секции)
     fn render_gpui_status_bar(&mut self, ctx: &egui::Context) {
         let tk = active_tokens();
         let is_en = self.is_en();
@@ -9209,7 +9271,7 @@ impl TachyonGuiApp {
             });
     }
 
-    // Стек неблокирующих уведомлений Toast / Notification (из gpui-kit/src/notification.rs)
+    // Стек неблокирующих уведомлений Toast
     fn render_toast_stack(&mut self, ctx: &egui::Context) {
         let now = Instant::now();
         self.toasts
@@ -9313,7 +9375,7 @@ impl TachyonGuiApp {
         ctx.request_repaint_after(Duration::from_millis(80));
     }
 
-    // Модальная палитра быстрых команд Command Palette (Ctrl+K / F1 из gpui-kit/src/command/)
+    // Модальная палитра быстрых команд Command Palette (Ctrl+K / F1)
     fn render_command_palette(&mut self, ctx: &egui::Context) {
         if ctx.input(|i| (i.modifiers.ctrl || i.modifiers.command) && i.key_pressed(Key::K))
             || ctx.input(|i| i.key_pressed(Key::F1))
@@ -9410,7 +9472,7 @@ impl TachyonGuiApp {
                         self.snap.recipes_catalog.len()
                     )
                 },
-                "28 Rec",
+                "42 Rec",
             ),
             (
                 "probe_12".to_string(),
@@ -10235,7 +10297,7 @@ impl eframe::App for TachyonGuiApp {
 fn strategy_options(en: bool) -> [(&'static str, &'static str); 12] {
     if en {
         [
-            ("auto", "Auto (28 recipes)"),
+            ("auto", "Auto (42 recipes)"),
             ("custom", "Generator Profile"),
             ("fake_split", "FakeSplit (midsld)"),
             ("fake_disorder", "FakeDisorder (midsld)"),
@@ -10250,7 +10312,7 @@ fn strategy_options(en: bool) -> [(&'static str, &'static str); 12] {
         ]
     } else {
         [
-            ("auto", "Авто (28 рецептов)"),
+            ("auto", "Авто (42 рецепта)"),
             ("custom", "Профиль Генератора"),
             ("fake_split", "FakeSplit (midsld)"),
             ("fake_disorder", "FakeDisorder (midsld)"),
@@ -10388,6 +10450,20 @@ const RECIPE_TITLES_EN: &[&str] = &[
     "#25 5-Seg HostFakeSplit (Md5BadAck, vk.com)",
     "#26 FakeDisorder FinRst + PadEncap (midsld)",
     "#27 IPv6 DestOpt2 + FakeDisorder + TlsRec (fonts.google.com)",
+    "#28 NoFake MultiDisorder (pure segmentation, zero decoys)",
+    "#29 NoFake 7-Point MultiDisorder + DataPhase warmup",
+    "#30 NoFake 7-Point MultiSplit + SeqOvl=5 (TLS header overlap)",
+    "#31 BadSum@2x4 + 7-Point MultiDisorder + DataPhase",
+    "#32 BadSum@2x2 + 7-Point MultiDisorder + DataPhase",
+    "#33 NoFake MultiDisorder + wsize=1:scale=6 (reply window clamp)",
+    "#34 SendEcho x2 + NoFake MultiDisorder (seq=0 duplicates)",
+    "#35 FakedSplit + SeqOvl=384 + TlsRec (MD5, vk.com)",
+    "#36 FakedDisorder + SeqOvl=512 + Md5BadAck + DataPhase",
+    "#37 FirstByte (1B PSH=0 + SNI split + DataPhase, unprivileged)",
+    "#38 TcbTeardown + 7-Point MultiDisorder + DataPhase (max.ru)",
+    "#39 FakeSplit + PastSeq x2 (sni, gosuslugi.ru)",
+    "#40 FakeDisorder + TlsRec + wsize=1:scale=6 + SeqOvl=64 (TLS 1.2)",
+    "#41 IPFrag + BadSum@2x4 + FakeDisorder + DataPhase",
 ];
 
 const LIST_LOCALE_EN: &[(&str, &str, &str)] = &[

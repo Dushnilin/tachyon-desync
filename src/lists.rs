@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 /// Действие, назначаемое списку доменов/подсетей.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ListStrategy {
-    /// Адаптивный автоподбор из 28 рецептов (`AdaptiveBrain`).
+    /// Адаптивный автоподбор из 42 рецептов (`AdaptiveBrain`).
     Auto,
     /// Конкретный именованный пресет (`fake_split`, `fake_disorder`, `tlsrec`, `multi_disorder`, `seven_point_disorder`, `host_fake_split`, `pad_encap`, `multi_split`, `split`, `disorder`, `oob`, `disoob`).
     Preset(String),
@@ -121,6 +121,7 @@ pub struct ListProfile {
 }
 
 /// Решение диспетчера списков для конкретного соединения.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone)]
 pub enum MatchDecision {
     /// Прямая передача без десинхронизации.
@@ -426,9 +427,9 @@ pub enum AppFilterMode {
     /// Все приложения обрабатываются по правилам списков доменов.
     #[default]
     All,
-    /// Белый список: через десинк идут только выбранные приложения (`selected_apps`), остальные — напрямую.
+    /// Белый список: через десинк идут только выбранные приложения (`selected_apps`), остальные напрямую.
     Include,
-    /// Чёрный список (обход): выбранные приложения (`selected_apps`) всегда идут напрямую, остальные — через десинк.
+    /// Чёрный список (обход): выбранные приложения (`selected_apps`) всегда идут напрямую, остальные через десинк.
     Exclude,
 }
 
@@ -1062,10 +1063,8 @@ pub fn parse_cidr_or_ip(s: &str) -> Option<(IpAddr, u8)> {
     Some((ip, p))
 }
 
-// ============================================================================
 // Глобальный ограниченный DNS-кэш обратного сопоставления IP -> Домен (4096 записей)
 // и таблица пользовательских DNS-переопределений (домен=IP / локальный аналог hosts)
-// ============================================================================
 
 type DnsOverrideList = Vec<(String, IpAddr)>;
 
@@ -2174,7 +2173,7 @@ mod tests {
             other => panic!("Expected Desync for YouTube UDP/443, got {other:?}"),
         }
 
-        // Explicit user opt-in block_quic = true must still block QUIC UDP/443
+        // Явный выбор пользователя block_quic = true должен по-прежнему блокировать QUIC UDP/443
         if let Some(yt_mut) = lists.iter_mut().find(|l| l.id == "youtube") {
             yt_mut.block_quic = true;
         }

@@ -796,7 +796,7 @@ mod tests {
         assert!(!is_newer_version("0.0.4", "0.0.4"));
         assert!(!is_newer_version("0.0.5", "0.0.4"));
 
-        // Prerelease SemVer: alpha < beta < rc < stable
+        // Порядок пререлизов SemVer: alpha < beta < rc < stable
         assert!(is_newer_version("0.2.0-alpha.1", "0.2.0-beta.1"));
         assert!(is_newer_version("0.2.0-beta.1", "0.2.0-rc.1"));
         assert!(is_newer_version("0.2.0-rc.1", "0.2.0"));

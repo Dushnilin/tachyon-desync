@@ -496,7 +496,7 @@ fn is_routable_tun_destination(ip: IpAddr) -> bool {
         }
         IpAddr::V6(v6) => {
             let seg = v6.segments();
-            // Link-local fe80::/10
+            // Канальный адрес (link-local) fe80::/10
             (seg[0] & 0xffc0) != 0xfe80
         }
     }
@@ -884,7 +884,7 @@ fn spawn_tun_tcp_session(
     let rx_buf = TcpSocketBuffer::new(vec![0u8; init_buf]);
     let tx_buf = TcpSocketBuffer::new(vec![0u8; init_buf]);
     let mut sock = TcpSocket::new(rx_buf, tx_buf);
-    sock.set_auto_tune_max(max_buf);
+    sock.set_auto_tune_max(crate::hardware::smol_tcp_window_scale_cap());
     sock.set_congestion_control(active_smoltcp_congestion_control());
     sock.set_nagle_enabled(false);
     sock.set_ack_delay(None);
@@ -1445,9 +1445,7 @@ fn pump_virtual_tcp(
     }
 }
 
-// ============================================================================
 // Платформенная обёртка TUN (Windows Wintun / Linux /dev/net/tun / macOS utun)
-// ============================================================================
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct ActiveTunRoutes {
@@ -4080,7 +4078,7 @@ mod tests {
             let mut p = Ipv6Packet::new_unchecked(&mut syn6[..40]);
             ip6_repr.emit(&mut p);
         }
-        // Hop-by-Hop (8 bytes) -> Next Header = TCP (6)
+        // Заголовок Hop-by-Hop (8 байт) -> Next Header = TCP (6)
         syn6[40] = 6;
         syn6[41] = 0;
         let tcp_repr = TcpRepr {

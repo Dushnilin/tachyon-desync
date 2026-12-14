@@ -273,37 +273,7 @@ pub fn restore_main_window_from_tray() {
 }
 
 /// Проверить, запущен ли процесс с правами Администратора / `root` / `CAP_NET_ADMIN`.
-pub fn is_running_as_admin() -> bool {
-    #[cfg(target_os = "windows")]
-    unsafe {
-        windows_sys::Win32::UI::Shell::IsUserAnAdmin() != 0
-    }
-    #[cfg(target_os = "linux")]
-    {
-        if unsafe { libc::geteuid() } == 0 {
-            return true;
-        }
-        // Check CAP_NET_ADMIN (bit 12) in /proc/self/status CapEff
-        if let Ok(status) = std::fs::read_to_string("/proc/self/status") {
-            for line in status.lines() {
-                if let Some(hex) = line.strip_prefix("CapEff:")
-                    && let Ok(mask) = u64::from_str_radix(hex.trim(), 16)
-                {
-                    return (mask & (1u64 << 12)) != 0;
-                }
-            }
-        }
-        false
-    }
-    #[cfg(all(unix, not(target_os = "linux")))]
-    {
-        unsafe { libc::geteuid() == 0 }
-    }
-    #[cfg(not(any(target_os = "windows", unix)))]
-    {
-        true
-    }
-}
+pub use crate::runtime::is_running_as_admin;
 
 /// Перезапустить текущий исполняемый файл с запросом повышенных привилегий (UAC `runas` / `pkexec` / `osascript`).
 pub fn relaunch_as_admin() -> bool {
