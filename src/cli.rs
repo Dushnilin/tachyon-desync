@@ -1433,6 +1433,37 @@ fn print_control_response(
                 }
             );
             println!("Режим:        {active_mode} (порт {port})");
+            if resp
+                .pointer("/tun_status/configured")
+                .and_then(|v| v.as_bool())
+                == Some(true)
+            {
+                let tun_ready = resp
+                    .pointer("/tun_status/ready")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                let tun_fallback = resp
+                    .pointer("/tun_status/fallback_mode")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                let tun_iface = resp
+                    .pointer("/tun_status/interface_name")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("-");
+                let tun_err = resp
+                    .pointer("/tun_status/last_error")
+                    .and_then(|v| v.as_str());
+                if tun_ready {
+                    println!("TUN:          активен ({tun_iface})");
+                } else if tun_fallback {
+                    match tun_err {
+                        Some(err) => println!("TUN:          фоллбэк ({tun_iface}): {err}"),
+                        None => println!("TUN:          фоллбэк ({tun_iface})"),
+                    }
+                } else {
+                    println!("TUN:          инициализация ({tun_iface})");
+                }
+            }
             println!("Время работы: {uptime} с");
             println!(
                 "Соединения:   активных={active_conn}, всего={total_conn}, десинк={desynced_conn}"

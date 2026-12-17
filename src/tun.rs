@@ -50,6 +50,131 @@ pub fn prefix_to_ipv4_netmask(prefix: u8) -> Ipv4Addr {
     }
 }
 
+/// Снимок готовности системного TUN-интерфейса для CLI `status`/`doctor`, IPC и GUI.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct TunRuntimeStatus {
+    pub configured: bool,
+    pub ready: bool,
+    pub fallback_mode: bool,
+    pub interface_name: String,
+    pub last_error: Option<String>,
+}
+
+static TUN_RUNTIME_STATUS: std::sync::OnceLock<std::sync::Mutex<TunRuntimeStatus>> =
+    std::sync::OnceLock::new();
+
+fn tun_status_slot() -> &'static std::sync::Mutex<TunRuntimeStatus> {
+    TUN_RUNTIME_STATUS.get_or_init(|| std::sync::Mutex::new(TunRuntimeStatus::default()))
+}
+
+/// Получить актуальное состояние готовности TUN-адаптера.
+pub fn runtime_status() -> TunRuntimeStatus {
+    tun_status_slot()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+}
+
+fn set_runtime_status(status: TunRuntimeStatus) {
+    *tun_status_slot().lock().unwrap_or_else(|e| e.into_inner()) = status;
+}
+
+/// Сбросить снимок состояния TUN при остановке службы.
+pub fn clear_runtime_status() {
+    *tun_status_slot().lock().unwrap_or_else(|e| e.into_inner()) = TunRuntimeStatus::default();
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) fn pnp_problem_name(code: u32) -> &'static str {
+    match code {
+        0 => "NONE",
+        1 => "CM_PROB_NOT_CONFIGURED",
+        10 => "CM_PROB_FAILED_START",
+        14 => "CM_PROB_NEED_RESTART",
+        18 => "CM_PROB_REINSTALL",
+        22 => "CM_PROB_DISABLED",
+        28 => "CM_PROB_FAILED_INSTALL",
+        31 => "CM_PROB_FAILED_ADD",
+        39 => "CM_PROB_DRIVER_FAILED_LOAD",
+        43 => "CM_PROB_FAILED_POST_START",
+        45 => "CM_PROB_PHANTOM",
+        _ => "UNKNOWN",
+    }
+}
+
+/// Стабильный обезличенный идентификатор Windows PnP instance ID (FNV-1a без PII).
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) fn anonymize_instance_id(instance_id: &str) -> String {
+    let mut hash: u32 = 0x811c_9dc5;
+    for b in instance_id.as_bytes() {
+        hash ^= u32::from(b.to_ascii_lowercase());
+        hash = hash.wrapping_mul(0x0100_0193);
+    }
+    format!("wintun#{hash:08x}")
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn format_wintun_timeout_diag(
+    stage: &str,
+    elapsed_ms: u128,
+    instance_id: &str,
+    pnp_status: Option<(u32, u32)>,
+    ndis_cr: u32,
+    ndis_len: u32,
+    alias_ready: bool,
+) -> String {
+    let anon = anonymize_instance_id(instance_id);
+    let pnp = match pnp_status {
+        Some((status, problem)) => format!(
+            "pnp_status=0x{status:08x}, pnp_problem={problem}({})",
+            pnp_problem_name(problem)
+        ),
+        None => "pnp_status=unavailable".to_string(),
+    };
+    format!(
+        "timed out waiting for Wintun NDIS device interface (stage={stage}, elapsed_ms={elapsed_ms}, instance={anon}, {pnp}, ndis_cr=0x{ndis_cr:x}, ndis_len={ndis_len}, alias_ready={alias_ready})"
+    )
+}
+
+/// Сгенерировать RFC 4122 v4 GUID `(data1, data2, data3, data4)` и строку `{...}`
+/// из PID и временной метки в наносекундах для повторной попытки создания Wintun.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) fn build_ephemeral_wintun_guid_parts(
+    pid: u32,
+    nanos: u128,
+) -> (u32, u16, u16, [u8; 8], String) {
+    let mut h1: u64 = 0xcbf2_9ce4_8422_2325 ^ u64::from(pid).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    h1 ^= (nanos as u64).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    h1 ^= h1 >> 30;
+    h1 = h1.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    let mut h2: u64 = h1 ^ ((nanos >> 64) as u64).wrapping_mul(0x94d0_49bb_1331_11eb);
+    h2 ^= h2 >> 27;
+    h2 = h2.wrapping_mul(0x94d0_49bb_1331_11eb);
+    h2 ^= h2 >> 31;
+
+    let data1 = (h1 >> 32) as u32;
+    let data2 = ((h1 >> 16) & 0xffff) as u16;
+    let data3 = (((h1 & 0xffff) as u16) & 0x0fff) | 0x4000;
+    let mut data4 = h2.to_be_bytes();
+    data4[0] = (data4[0] & 0x3f) | 0x80;
+    let text = format!(
+        "{{{:08X}-{:04X}-{:04X}-{:02X}{:02X}-{:02X}{:02X}{:02X}{:02X}{:02X}{:02X}}}",
+        data1,
+        data2,
+        data3,
+        data4[0],
+        data4[1],
+        data4[2],
+        data4[3],
+        data4[4],
+        data4[5],
+        data4[6],
+        data4[7],
+    );
+    (data1, data2, data3, data4, text)
+}
+
 /// Зажим TCP SYN MSS и обход цепочки расширенных заголовков IPv6 (`0`, `43`, `44`, `51`, `60`)
 /// из движка `tachyon-core 0.5.7`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -696,7 +821,45 @@ pub async fn run_tun_capture(
     let max_tcp_sessions =
         crate::hardware::HardwareProfile::detect().current_tun_max_tcp_sessions();
 
-    let platform_dev = PlatformTunHandle::open(interface_name, mtu, &v4_addrs, v6_addrs, true)?;
+    set_runtime_status(TunRuntimeStatus {
+        configured: true,
+        ready: false,
+        fallback_mode: false,
+        interface_name: interface_name.to_string(),
+        last_error: None,
+    });
+
+    let platform_dev =
+        match PlatformTunHandle::open(interface_name, mtu, &v4_addrs, v6_addrs, true, &log_fn) {
+            Ok(dev) => {
+                set_runtime_status(TunRuntimeStatus {
+                    configured: true,
+                    ready: true,
+                    fallback_mode: false,
+                    interface_name: dev.name().to_string(),
+                    last_error: None,
+                });
+                dev
+            }
+            Err(err) => {
+                set_runtime_status(TunRuntimeStatus {
+                    configured: true,
+                    ready: false,
+                    fallback_mode: true,
+                    interface_name: interface_name.to_string(),
+                    last_error: Some(err.to_string()),
+                });
+                return Err(err);
+            }
+        };
+
+    struct TunStatusClearGuard;
+    impl Drop for TunStatusClearGuard {
+        fn drop(&mut self) {
+            clear_runtime_status();
+        }
+    }
+    let _tun_status_guard = TunStatusClearGuard;
     let cc_mode = active_tcp_congestion_mode();
     (log_fn)(
         "info",
@@ -1524,26 +1687,29 @@ impl PlatformTunHandle {
         v4_addrs: &[(Ipv4Addr, u8)],
         v6_addrs: &[(Ipv6Addr, u8)],
         auto_route: bool,
+        log_fn: &LogCallback,
     ) -> io::Result<Self> {
         #[cfg(target_os = "windows")]
         {
-            let dev = windows_tun::WinTunDevice::open(name, mtu, v4_addrs, v6_addrs, auto_route)?;
+            let dev =
+                windows_tun::WinTunDevice::open(name, mtu, v4_addrs, v6_addrs, auto_route, log_fn)?;
             Ok(Self::Windows(dev))
         }
         #[cfg(target_os = "linux")]
         {
+            let _ = log_fn;
             let dev = linux_tun::LinuxTunDevice::open(name, mtu, v4_addrs, v6_addrs, auto_route)?;
             Ok(Self::Linux(dev))
         }
         #[cfg(target_os = "macos")]
         {
-            let _ = name;
+            let _ = (name, log_fn);
             let dev = macos_tun::MacosTunDevice::open(mtu, v4_addrs, v6_addrs, auto_route)?;
             Ok(Self::Macos(dev))
         }
         #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
         {
-            let _ = (name, mtu, v4_addrs, v6_addrs, auto_route);
+            let _ = (name, mtu, v4_addrs, v6_addrs, auto_route, log_fn);
             Err(io::Error::new(
                 io::ErrorKind::Unsupported,
                 "TUN capture is supported on Windows, Linux, and macOS",
@@ -2196,7 +2362,7 @@ mod macos_tun {
 
 #[cfg(target_os = "windows")]
 mod windows_tun {
-    use super::{WIN_OUTBOUND_IF_INDEX, prefix_to_ipv4_netmask};
+    use super::{LogCallback, WIN_OUTBOUND_IF_INDEX, prefix_to_ipv4_netmask};
     use std::ffi::c_void;
     use std::io;
     use std::net::{Ipv4Addr, Ipv6Addr};
@@ -2238,7 +2404,7 @@ mod windows_tun {
     const DIREG_DRV: u32 = 0x0000_0002;
     const DIF_REMOVE: u32 = 0x0000_0005;
     const DI_REMOVEDEVICE_GLOBAL: u32 = 0x0000_0001;
-    const SPOST_NONE: u32 = 0;
+    const SPOST_PATH: u32 = 1;
 
     const KEY_QUERY_VALUE: u32 = 0x0001;
     const KEY_SET_VALUE: u32 = 0x0002;
@@ -2249,6 +2415,9 @@ mod windows_tun {
     const CM_REGISTRY_SOFTWARE: u32 = 0x0000_0001;
     const CM_GET_DEVICE_INTERFACE_LIST_PRESENT: u32 = 0x0000_0000;
     const CR_SUCCESS: u32 = 0x0000_0000;
+    const CR_NO_SUCH_DEVNODE: u32 = 0x0000_000D;
+    const DN_STARTED: u32 = 0x0000_0008;
+    const DN_HAS_PROBLEM: u32 = 0x0000_0400;
 
     const DEVPROP_STORE_SYSTEM: u32 = 0;
     const DEVPROP_TYPE_STRING: u32 = 0x0000_0012;
@@ -2575,6 +2744,12 @@ mod windows_tun {
             BufferLen: u32,
             ulFlags: u32,
         ) -> u32;
+        fn CM_Get_DevNode_Status(
+            pulStatus: *mut u32,
+            pulProblemNumber: *mut u32,
+            dnDevInst: u32,
+            ulFlags: u32,
+        ) -> u32;
     }
 
     #[link(name = "swdevice")]
@@ -2643,12 +2818,15 @@ mod windows_tun {
             .output();
     }
 
-    fn ensure_wintun_kernel_driver_installed() -> io::Result<()> {
+    fn ensure_wintun_kernel_driver_installed(force_reinstall: bool) -> io::Result<()> {
         let sys_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_string());
         let driver_sys = std::path::Path::new(&sys_root)
             .join("System32")
             .join("drivers")
             .join("wintun.sys");
+        if !force_reinstall && driver_sys.exists() {
+            return Ok(());
+        }
 
         let temp_dir =
             std::env::temp_dir().join(format!("tachyon-desync-wintun-{}", std::process::id()));
@@ -2664,11 +2842,12 @@ mod windows_tun {
             std::fs::write(&sys_path, WINTUN_SYS)?;
 
             let inf_wide = to_wide(&inf_path.to_string_lossy());
+            let dir_wide = to_wide(&temp_dir.to_string_lossy());
             let ok = unsafe {
                 SetupCopyOEMInfW(
                     inf_wide.as_ptr(),
-                    std::ptr::null(),
-                    SPOST_NONE,
+                    dir_wide.as_ptr(),
+                    SPOST_PATH,
                     0,
                     std::ptr::null_mut(),
                     0,
@@ -2676,8 +2855,30 @@ mod windows_tun {
                     std::ptr::null_mut(),
                 )
             };
-            if ok == 0 && !driver_sys.exists() {
-                return Err(io::Error::last_os_error());
+            if ok == 0 {
+                let err = io::Error::last_os_error();
+                use std::os::windows::process::CommandExt;
+                let pnp_ok = std::process::Command::new("pnputil.exe")
+                    .args(["/add-driver", &inf_path.to_string_lossy(), "/install"])
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .output()
+                    .is_ok_and(|o| o.status.success());
+                if !pnp_ok && !driver_sys.exists() {
+                    let detail = match err.raw_os_error() {
+                        Some(-536870325) => Some("ERROR_FILE_HASH_NOT_IN_CATALOG (0xE000024B)"),
+                        Some(-536870353) => Some("ERROR_NO_CATALOG_FOR_OEM_INF (0xE000022F)"),
+                        Some(5) => Some("ERROR_ACCESS_DENIED"),
+                        _ => None,
+                    };
+                    let msg = if let Some(code_name) = detail {
+                        format!(
+                            "SetupCopyOEMInfW failed ({code_name}: {err}) and pnputil /add-driver failed"
+                        )
+                    } else {
+                        format!("SetupCopyOEMInfW failed ({err}) and pnputil /add-driver failed")
+                    };
+                    return Err(io::Error::new(err.kind(), msg));
+                }
             }
             Ok(())
         })();
@@ -2689,11 +2890,40 @@ mod windows_tun {
         res
     }
 
+    const WAIT_TIMEOUT_RC: u32 = 258;
+
     struct SwCreateCtx {
-        hresult: i32,
-        instance_id: [u16; 256],
+        hresult: AtomicI32,
+        instance_id: std::sync::Mutex<[u16; 256]>,
         event: Handle,
     }
+
+    impl SwCreateCtx {
+        fn new() -> io::Result<Self> {
+            let event = unsafe { CreateEventW(std::ptr::null_mut(), 0, 0, std::ptr::null()) };
+            if event.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(Self {
+                hresult: AtomicI32::new(0),
+                instance_id: std::sync::Mutex::new([0u16; 256]),
+                event,
+            })
+        }
+    }
+
+    impl Drop for SwCreateCtx {
+        fn drop(&mut self) {
+            if !self.event.is_null() {
+                unsafe {
+                    CloseHandle(self.event);
+                }
+            }
+        }
+    }
+
+    unsafe impl Send for SwCreateCtx {}
+    unsafe impl Sync for SwCreateCtx {}
 
     unsafe extern "system" fn sw_device_create_cb(
         _h_sw_device: HSwDevice,
@@ -2704,26 +2934,30 @@ mod windows_tun {
         if context.is_null() {
             return;
         }
-        let ctx = unsafe { &mut *(context as *mut SwCreateCtx) };
-        ctx.hresult = create_result;
-        if !device_instance_id.is_null() {
+        let ctx = unsafe { std::sync::Arc::from_raw(context as *const SwCreateCtx) };
+        ctx.hresult.store(create_result, Ordering::Release);
+        if !device_instance_id.is_null()
+            && let Ok(mut inst) = ctx.instance_id.lock()
+        {
             let mut i = 0usize;
-            while i + 1 < ctx.instance_id.len() {
+            while i + 1 < inst.len() {
                 let ch = unsafe { *device_instance_id.add(i) };
-                ctx.instance_id[i] = ch;
+                inst[i] = ch;
                 if ch == 0 {
                     break;
                 }
                 i += 1;
             }
-            ctx.instance_id[ctx.instance_id.len() - 1] = 0;
+            if let Some(last) = inst.last_mut() {
+                *last = 0;
+            }
         }
         unsafe {
             SetEvent(ctx.event);
         }
     }
 
-    fn query_device_object_filename(instance_id: &[u16]) -> Option<Vec<u16>> {
+    fn query_device_object_filename_status(instance_id: &[u16]) -> (Option<Vec<u16>>, u32, u32) {
         let mut list_len: u32 = 0;
         let cr = unsafe {
             CM_Get_Device_Interface_List_SizeW(
@@ -2734,7 +2968,7 @@ mod windows_tun {
             )
         };
         if cr != CR_SUCCESS || list_len <= 1 {
-            return None;
+            return (None, cr, list_len);
         }
         let mut buf = vec![0u16; list_len as usize];
         let cr = unsafe {
@@ -2747,12 +2981,89 @@ mod windows_tun {
             )
         };
         if cr != CR_SUCCESS || buf[0] == 0 {
-            return None;
+            return (None, cr, list_len);
         }
         let first_nul = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
         let mut path = buf[..first_nul].to_vec();
         path.push(0);
-        Some(path)
+        (Some(path), cr, list_len)
+    }
+
+    fn query_device_object_filename(instance_id: &[u16]) -> Option<Vec<u16>> {
+        query_device_object_filename_status(instance_id).0
+    }
+
+    fn query_devnode_status(instance_id: &[u16]) -> Option<(u32, u32)> {
+        let mut dev_inst: u32 = 0;
+        let cr = unsafe {
+            CM_Locate_DevNodeW(
+                &mut dev_inst,
+                instance_id.as_ptr(),
+                CM_LOCATE_DEVNODE_PHANTOM,
+            )
+        };
+        if cr != CR_SUCCESS {
+            return None;
+        }
+        let mut status: u32 = 0;
+        let mut problem: u32 = 0;
+        let cr = unsafe { CM_Get_DevNode_Status(&mut status, &mut problem, dev_inst, 0) };
+        if cr == CR_SUCCESS {
+            Some((status, problem))
+        } else {
+            None
+        }
+    }
+
+    fn wait_devnode_gone(instance_id: &[u16], timeout_ms: u64) {
+        if instance_id.is_empty() || instance_id[0] == 0 {
+            return;
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms);
+        while std::time::Instant::now() < deadline {
+            let mut dev_inst: u32 = 0;
+            let cr = unsafe {
+                CM_Locate_DevNodeW(
+                    &mut dev_inst,
+                    instance_id.as_ptr(),
+                    CM_LOCATE_DEVNODE_NORMAL,
+                )
+            };
+            if cr == CR_NO_SUCH_DEVNODE {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
+
+    fn remove_devnode_with_info(
+        dev_info: HDevInfo,
+        dev_info_data: &mut SpDevInfoData,
+        instance_id: Option<&[u16]>,
+        wait_ms: u64,
+    ) {
+        let remove_params = SpRemoveDeviceParams {
+            class_install_header: SpClassInstallHeader {
+                cb_size: std::mem::size_of::<SpClassInstallHeader>() as u32,
+                install_function: DIF_REMOVE,
+            },
+            scope: DI_REMOVEDEVICE_GLOBAL,
+            hw_profile: 0,
+        };
+        unsafe {
+            if SetupDiSetClassInstallParamsW(
+                dev_info,
+                dev_info_data,
+                &remove_params.class_install_header,
+                std::mem::size_of::<SpRemoveDeviceParams>() as u32,
+            ) != 0
+            {
+                SetupDiCallClassInstaller(DIF_REMOVE, dev_info, dev_info_data);
+            }
+        }
+        if let Some(inst) = instance_id {
+            wait_devnode_gone(inst, wait_ms);
+        }
     }
 
     fn query_adapter_guid_and_alias(
@@ -2869,10 +3180,115 @@ mod windows_tun {
         current_alias.to_string()
     }
 
+    const FIXED_INSTANCE_GUID: Guid = Guid {
+        data1: 0x7461_6368,
+        data2: 0x6473,
+        data3: 0x796e,
+        data4: *b"wintun02",
+    };
+    const FIXED_INSTANCE_GUID_STR: &str = "{74616368-6473-796E-7769-6E74756E3032}";
+
+    fn cleanup_stale_tachyon_adapters(name: &str, fixed_guid_str: &str, log_fn: &LogCallback) {
+        let enumerator = to_wide("SWD\\Wintun");
+        // Flags = 0 перечисляет как активные (включая устройства с Code 31), так и фантомные devnode.
+        let dev_info = unsafe {
+            SetupDiGetClassDevsExW(
+                &GUID_DEVCLASS_NET,
+                enumerator.as_ptr(),
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                std::ptr::null(),
+                std::ptr::null_mut(),
+            )
+        };
+        if dev_info.is_null() || dev_info == INVALID_HANDLE_VALUE {
+            return;
+        }
+
+        let fixed_lower = fixed_guid_str.to_ascii_lowercase();
+        let mut data = SpDevInfoData {
+            cb_size: std::mem::size_of::<SpDevInfoData>() as u32,
+            class_guid: GUID_DEVCLASS_NET,
+            dev_inst: 0,
+            reserved: 0,
+        };
+        let mut idx = 0u32;
+        while unsafe { SetupDiEnumDeviceInfo(dev_info, idx, &mut data) } != 0 {
+            idx += 1;
+            let mut inst_id = [0u16; 256];
+            let mut req = 0u32;
+            if unsafe {
+                SetupDiGetDeviceInstanceIdW(
+                    dev_info,
+                    &mut data,
+                    inst_id.as_mut_ptr(),
+                    inst_id.len() as u32,
+                    &mut req,
+                )
+            } == 0
+            {
+                continue;
+            }
+            let inst_str = from_wide_nul(&inst_id);
+            let mut prop_type = 0u32;
+            let mut prop_buf = [0u16; 256];
+            let ok = unsafe {
+                SetupDiGetDevicePropertyW(
+                    dev_info,
+                    &mut data,
+                    &DEVPKEY_WINTUN_NAME,
+                    &mut prop_type,
+                    prop_buf.as_mut_ptr() as *mut u8,
+                    (prop_buf.len() * 2) as u32,
+                    std::ptr::null_mut(),
+                    0,
+                )
+            };
+            let prop_name = if ok != 0 && prop_type == DEVPROP_TYPE_STRING {
+                from_wide_nul(&prop_buf)
+            } else {
+                String::new()
+            };
+            let alias_opt = query_adapter_guid_and_alias(dev_info, &mut data);
+            let is_ours = inst_str.to_ascii_lowercase().contains(&fixed_lower)
+                || prop_name.eq_ignore_ascii_case(name)
+                || alias_opt
+                    .as_ref()
+                    .is_some_and(|(_, alias)| alias.eq_ignore_ascii_case(name));
+            if !is_ours {
+                continue;
+            }
+
+            let status_opt = query_devnode_status(&inst_id);
+            let has_problem = status_opt.is_some_and(|(s, p)| (s & DN_HAS_PROBLEM) != 0 || p != 0);
+            let is_started = status_opt.is_some_and(|(s, _)| (s & DN_STARTED) != 0);
+            let has_ndis = query_device_object_filename(&inst_id).is_some();
+            if has_problem || !is_started || !has_ndis {
+                let anon = super::anonymize_instance_id(&inst_str);
+                let (st, prob) = status_opt.unwrap_or((0, 0));
+                (log_fn)(
+                    "warn",
+                    "tun",
+                    &format!(
+                        "Удаление нерабочего Wintun-адаптера {anon} перед запуском (pnp_status=0x{st:08x}, pnp_problem={prob}({}), has_ndis={has_ndis})",
+                        super::pnp_problem_name(prob)
+                    ),
+                );
+                remove_devnode_with_info(dev_info, &mut data, Some(&inst_id), 2_000);
+            }
+        }
+
+        unsafe {
+            SetupDiDestroyDeviceInfoList(dev_info);
+        }
+    }
+
     struct NativeAdapter {
         sw_device: HSwDevice,
         dev_info: HDevInfo,
         dev_info_data: SpDevInfoData,
+        instance_id: Vec<u16>,
         interface_filename: Vec<u16>,
         effective_name: String,
     }
@@ -2944,14 +3360,26 @@ mod windows_tun {
                 {
                     continue;
                 }
+                if let Some((status, problem)) = query_devnode_status(&inst_id)
+                    && ((status & DN_HAS_PROBLEM) != 0 || problem != 0)
+                {
+                    continue;
+                }
                 if let Some(filename) = query_device_object_filename(&inst_id) {
                     let effective_name = alias_opt
                         .map(|(_, a)| try_rename_interface_alias(&a, name))
                         .unwrap_or_else(|| name.to_string());
+                    let nul = inst_id
+                        .iter()
+                        .position(|&c| c == 0)
+                        .unwrap_or(inst_id.len());
+                    let mut owned_inst = inst_id[..nul].to_vec();
+                    owned_inst.push(0);
                     return Some(Self {
                         sw_device: std::ptr::null_mut(),
                         dev_info,
                         dev_info_data: data,
+                        instance_id: owned_inst,
                         interface_filename: filename,
                         effective_name,
                     });
@@ -2963,19 +3391,20 @@ mod windows_tun {
             None
         }
 
-        fn create_or_open(name: &str) -> io::Result<Self> {
-            ensure_wintun_kernel_driver_installed()?;
-            if let Some(existing) = Self::open_existing(name) {
-                return Ok(existing);
-            }
-
+        fn create_adapter_once(
+            name: &str,
+            instance_guid: Guid,
+            instance_guid_text: &str,
+            use_stub: bool,
+            stage_prefix: &str,
+        ) -> io::Result<Self> {
             let mut root_node: u32 = 0;
             let cr = unsafe {
                 CM_Locate_DevNodeW(&mut root_node, std::ptr::null(), CM_LOCATE_DEVNODE_NORMAL)
             };
             if cr != CR_SUCCESS {
                 return Err(io::Error::other(format!(
-                    "CM_Locate_DevNodeW failed: 0x{cr:x} (требуются права Администратора)"
+                    "stage={stage_prefix}/locate_root: CM_Locate_DevNodeW failed: 0x{cr:x} (требуются права Администратора)"
                 )));
             }
             let mut root_name = [0u16; 200];
@@ -2984,117 +3413,121 @@ mod windows_tun {
             };
             if cr != CR_SUCCESS {
                 return Err(io::Error::other(format!(
-                    "CM_Get_Device_IDW failed: 0x{cr:x}"
+                    "stage={stage_prefix}/root_id: CM_Get_Device_IDW failed: 0x{cr:x}"
                 )));
             }
 
-            let instance_guid = Guid {
-                data1: 0x7461_6368,
-                data2: 0x6473,
-                data3: 0x796e,
-                data4: *b"wintun02",
-            };
-            let instance_guid_str = to_wide("{74616368-6473-796E-7769-6E74756E3032}");
+            let instance_guid_str = to_wide(instance_guid_text);
             let enumerator_wintun = to_wide("Wintun");
             let empty_hwids = to_wide_multi("");
             let wintun_hwids = to_wide_multi("Wintun");
             let tunnel_desc = to_wide("Tachyon Desync Tunnel");
             let wide_name = to_wide(name);
 
-            let event = unsafe { CreateEventW(std::ptr::null_mut(), 0, 0, std::ptr::null()) };
-            if event.is_null() {
-                return Err(io::Error::last_os_error());
-            }
+            if use_stub {
+                let stub_ctx = std::sync::Arc::new(SwCreateCtx::new()?);
 
-            let mut ctx = SwCreateCtx {
-                hresult: 0,
-                instance_id: [0u16; 256],
-                event,
-            };
+                // Шаг 1: создаём stub-устройство для записи SuggestedInstanceId и ждём
+                // завершения PnP-выгрузки перед шагом 2 с тем же instance ID.
+                let stub_info = SwDeviceCreateInfo {
+                    cb_size: std::mem::size_of::<SwDeviceCreateInfo>() as u32,
+                    psz_instance_id: instance_guid_str.as_ptr(),
+                    pszz_hardware_ids: empty_hwids.as_ptr(),
+                    pszz_compatible_ids: std::ptr::null(),
+                    p_container_id: std::ptr::null(),
+                    capability_flags: SW_DEVICE_CAPABILITIES,
+                    psz_device_description: tunnel_desc.as_ptr(),
+                    psz_device_location: std::ptr::null(),
+                    p_security_descriptor: std::ptr::null(),
+                };
+                let stub_props = [DevProperty {
+                    comp_key: DevPropCompKey {
+                        key: DEVPKEY_DEVICE_CLASS_GUID,
+                        store: DEVPROP_STORE_SYSTEM,
+                        locale_name: std::ptr::null(),
+                    },
+                    prop_type: DEVPROP_TYPE_GUID,
+                    buffer_size: std::mem::size_of::<Guid>() as u32,
+                    buffer: &GUID_DEVCLASS_NET as *const Guid as *const c_void,
+                }];
 
-            let stub_info = SwDeviceCreateInfo {
-                cb_size: std::mem::size_of::<SwDeviceCreateInfo>() as u32,
-                psz_instance_id: instance_guid_str.as_ptr(),
-                pszz_hardware_ids: empty_hwids.as_ptr(),
-                pszz_compatible_ids: std::ptr::null(),
-                p_container_id: std::ptr::null(),
-                capability_flags: SW_DEVICE_CAPABILITIES,
-                psz_device_description: tunnel_desc.as_ptr(),
-                psz_device_location: std::ptr::null(),
-                p_security_descriptor: std::ptr::null(),
-            };
-            let stub_props = [DevProperty {
-                comp_key: DevPropCompKey {
-                    key: DEVPKEY_DEVICE_CLASS_GUID,
-                    store: DEVPROP_STORE_SYSTEM,
-                    locale_name: std::ptr::null(),
-                },
-                prop_type: DEVPROP_TYPE_GUID,
-                buffer_size: std::mem::size_of::<Guid>() as u32,
-                buffer: &GUID_DEVCLASS_NET as *const Guid as *const c_void,
-            }];
-
-            let mut stub_sw: HSwDevice = std::ptr::null_mut();
-            let hr = unsafe {
-                SwDeviceCreate(
-                    enumerator_wintun.as_ptr(),
-                    root_name.as_ptr(),
-                    &stub_info,
-                    stub_props.len() as u32,
-                    stub_props.as_ptr(),
-                    sw_device_create_cb,
-                    &mut ctx as *mut SwCreateCtx as *mut c_void,
-                    &mut stub_sw,
-                )
-            };
-            if hr >= 0 {
-                unsafe {
-                    WaitForSingleObject(ctx.event, 10_000);
-                }
-                if ctx.hresult >= 0 {
-                    let mut dev_inst: u32 = 0;
-                    if unsafe {
-                        CM_Locate_DevNodeW(
-                            &mut dev_inst,
-                            ctx.instance_id.as_ptr(),
-                            CM_LOCATE_DEVNODE_PHANTOM,
-                        )
-                    } == CR_SUCCESS
-                    {
-                        let mut drv_key: HKey = std::ptr::null_mut();
+                let mut stub_sw: HSwDevice = std::ptr::null_mut();
+                let stub_ctx_ptr = std::sync::Arc::into_raw(std::sync::Arc::clone(&stub_ctx));
+                let hr = unsafe {
+                    SwDeviceCreate(
+                        enumerator_wintun.as_ptr(),
+                        root_name.as_ptr(),
+                        &stub_info,
+                        stub_props.len() as u32,
+                        stub_props.as_ptr(),
+                        sw_device_create_cb,
+                        stub_ctx_ptr as *mut c_void,
+                        &mut stub_sw,
+                    )
+                };
+                let mut stub_inst_to_wait: Option<[u16; 256]> = None;
+                if hr >= 0 {
+                    let wait_rc = unsafe { WaitForSingleObject(stub_ctx.event, 10_000) };
+                    if wait_rc == 0 && stub_ctx.hresult.load(Ordering::Acquire) >= 0 {
+                        let stub_inst_id = *stub_ctx
+                            .instance_id
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner());
+                        stub_inst_to_wait = Some(stub_inst_id);
+                        let mut dev_inst: u32 = 0;
                         if unsafe {
-                            CM_Open_DevNode_Key(
-                                dev_inst,
-                                KEY_SET_VALUE,
-                                0,
-                                0,
-                                &mut drv_key,
-                                CM_REGISTRY_SOFTWARE,
+                            CM_Locate_DevNodeW(
+                                &mut dev_inst,
+                                stub_inst_id.as_ptr(),
+                                CM_LOCATE_DEVNODE_PHANTOM,
                             )
                         } == CR_SUCCESS
                         {
-                            let val_name = to_wide("SuggestedInstanceId");
-                            unsafe {
-                                RegSetValueExW(
-                                    drv_key,
-                                    val_name.as_ptr(),
+                            let mut drv_key: HKey = std::ptr::null_mut();
+                            if unsafe {
+                                CM_Open_DevNode_Key(
+                                    dev_inst,
+                                    KEY_SET_VALUE,
                                     0,
-                                    REG_BINARY,
-                                    &instance_guid as *const Guid as *const u8,
-                                    std::mem::size_of::<Guid>() as u32,
-                                );
-                                RegCloseKey(drv_key);
+                                    0,
+                                    &mut drv_key,
+                                    CM_REGISTRY_SOFTWARE,
+                                )
+                            } == CR_SUCCESS
+                            {
+                                let val_name = to_wide("SuggestedInstanceId");
+                                unsafe {
+                                    RegSetValueExW(
+                                        drv_key,
+                                        val_name.as_ptr(),
+                                        0,
+                                        REG_BINARY,
+                                        &instance_guid as *const Guid as *const u8,
+                                        std::mem::size_of::<Guid>() as u32,
+                                    );
+                                    RegCloseKey(drv_key);
+                                }
                             }
                         }
                     }
-                }
-                if !stub_sw.is_null() {
+                    if !stub_sw.is_null() {
+                        unsafe {
+                            SwDeviceClose(stub_sw);
+                        }
+                    }
+                    if let Some(inst) = stub_inst_to_wait {
+                        wait_devnode_gone(&inst, 3_000);
+                    }
+                } else {
                     unsafe {
-                        SwDeviceClose(stub_sw);
+                        drop(std::sync::Arc::from_raw(stub_ctx_ptr));
                     }
                 }
+                drop(stub_ctx);
             }
 
+            // Шаг 2: создаём реальное программное устройство Wintun на драйвере wintun.sys.
+            let ctx = std::sync::Arc::new(SwCreateCtx::new()?);
             let create_info = SwDeviceCreateInfo {
                 cb_size: std::mem::size_of::<SwDeviceCreateInfo>() as u32,
                 psz_instance_id: instance_guid_str.as_ptr(),
@@ -3140,6 +3573,7 @@ mod windows_tun {
             ];
 
             let mut sw_device: HSwDevice = std::ptr::null_mut();
+            let ctx_ptr = std::sync::Arc::into_raw(std::sync::Arc::clone(&ctx));
             let hr = unsafe {
                 SwDeviceCreate(
                     enumerator_wintun.as_ptr(),
@@ -3148,32 +3582,40 @@ mod windows_tun {
                     props.len() as u32,
                     props.as_ptr(),
                     sw_device_create_cb,
-                    &mut ctx as *mut SwCreateCtx as *mut c_void,
+                    ctx_ptr as *mut c_void,
                     &mut sw_device,
                 )
             };
             if hr < 0 {
                 unsafe {
-                    CloseHandle(ctx.event);
+                    drop(std::sync::Arc::from_raw(ctx_ptr));
                 }
                 return Err(io::Error::other(format!(
-                    "SwDeviceCreate failed: 0x{hr:x} (запустите приложение от имени Администратора)"
+                    "stage={stage_prefix}/sw_device_create: SwDeviceCreate failed: 0x{hr:x} (запустите приложение от имени Администратора)"
                 )));
             }
 
+            let wait_started = std::time::Instant::now();
             let wait_rc = unsafe { WaitForSingleObject(ctx.event, 15_000) };
-            unsafe {
-                CloseHandle(ctx.event);
-            }
-            if wait_rc != 0 || ctx.hresult < 0 {
-                unsafe {
-                    SwDeviceClose(sw_device);
+            let cb_hr = ctx.hresult.load(Ordering::Acquire);
+            if wait_rc == WAIT_TIMEOUT_RC || wait_rc != 0 || cb_hr < 0 {
+                if !sw_device.is_null() {
+                    unsafe {
+                        SwDeviceClose(sw_device);
+                    }
                 }
-                return Err(io::Error::other(format!(
-                    "SwDeviceCreate callback error: 0x{:x}",
-                    ctx.hresult
-                )));
+                let elapsed_ms = wait_started.elapsed().as_millis();
+                return Err(io::Error::other(if wait_rc == WAIT_TIMEOUT_RC {
+                    format!(
+                        "stage={stage_prefix}/sw_callback: SwDeviceCreate callback timed out (WAIT_TIMEOUT, elapsed_ms={elapsed_ms})"
+                    )
+                } else {
+                    format!(
+                        "stage={stage_prefix}/sw_callback: SwDeviceCreate callback failed: wait={wait_rc}, hr=0x{cb_hr:x}, elapsed_ms={elapsed_ms}"
+                    )
+                }));
             }
+            let instance_id = *ctx.instance_id.lock().unwrap_or_else(|e| e.into_inner());
 
             let dev_info = unsafe {
                 SetupDiCreateDeviceInfoListExW(
@@ -3197,54 +3639,216 @@ mod windows_tun {
                 reserved: 0,
             };
 
+            let ndis_started = std::time::Instant::now();
             let mut interface_filename = None;
             let mut alias_info = None;
+            let mut dev_info_opened = false;
+            let mut last_ndis_cr: u32 = CR_SUCCESS;
+            let mut last_ndis_len: u32 = 0;
+            let mut problem_since: Option<std::time::Instant> = None;
+
             for _ in 0..300 {
                 if interface_filename.is_none() {
-                    interface_filename = query_device_object_filename(&ctx.instance_id);
+                    let (fname, cr, len) = query_device_object_filename_status(&instance_id);
+                    last_ndis_cr = cr;
+                    last_ndis_len = len;
+                    interface_filename = fname;
                 }
                 if alias_info.is_none() {
                     let opened = unsafe {
                         SetupDiOpenDeviceInfoW(
                             dev_info,
-                            ctx.instance_id.as_ptr(),
+                            instance_id.as_ptr(),
                             std::ptr::null_mut(),
                             DIOD_INHERIT_CLASSDRVS,
                             &mut dev_info_data,
                         )
                     };
                     if opened != 0 {
+                        dev_info_opened = true;
                         alias_info = query_adapter_guid_and_alias(dev_info, &mut dev_info_data);
                     }
                 }
                 if interface_filename.is_some() && alias_info.is_some() {
                     break;
                 }
+                if interface_filename.is_none()
+                    && let Some((status, problem)) = query_devnode_status(&instance_id)
+                {
+                    if (status & DN_HAS_PROBLEM) != 0 && problem != 0 {
+                        let first = *problem_since.get_or_insert_with(std::time::Instant::now);
+                        if first.elapsed() >= std::time::Duration::from_secs(4) {
+                            break;
+                        }
+                    } else {
+                        problem_since = None;
+                    }
+                }
                 std::thread::sleep(std::time::Duration::from_millis(50));
             }
 
             let Some(interface_filename) = interface_filename else {
+                let elapsed_ms = ndis_started.elapsed().as_millis();
+                let pnp_status = query_devnode_status(&instance_id);
+                let inst_str = from_wide_nul(&instance_id);
+                let diag = super::format_wintun_timeout_diag(
+                    &format!("{stage_prefix}/wait_ndis"),
+                    elapsed_ms,
+                    &inst_str,
+                    pnp_status,
+                    last_ndis_cr,
+                    last_ndis_len,
+                    alias_info.is_some(),
+                );
                 unsafe {
-                    SetupDiDestroyDeviceInfoList(dev_info);
                     SwDeviceClose(sw_device);
                 }
-                return Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    "timed out waiting for Wintun NDIS device interface",
-                ));
+                if !dev_info_opened {
+                    let opened = unsafe {
+                        SetupDiOpenDeviceInfoW(
+                            dev_info,
+                            instance_id.as_ptr(),
+                            std::ptr::null_mut(),
+                            DIOD_INHERIT_CLASSDRVS,
+                            &mut dev_info_data,
+                        )
+                    };
+                    dev_info_opened = opened != 0;
+                }
+                if dev_info_opened {
+                    remove_devnode_with_info(
+                        dev_info,
+                        &mut dev_info_data,
+                        Some(&instance_id),
+                        2_000,
+                    );
+                } else {
+                    wait_devnode_gone(&instance_id, 2_000);
+                }
+                unsafe {
+                    SetupDiDestroyDeviceInfoList(dev_info);
+                }
+                return Err(io::Error::new(io::ErrorKind::TimedOut, diag));
             };
 
             let effective_name = alias_info
                 .map(|(_, alias)| try_rename_interface_alias(&alias, name))
                 .unwrap_or_else(|| name.to_string());
+            let nul = instance_id
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(instance_id.len());
+            let mut owned_inst = instance_id[..nul].to_vec();
+            owned_inst.push(0);
 
             Ok(Self {
                 sw_device,
                 dev_info,
                 dev_info_data,
+                instance_id: owned_inst,
                 interface_filename,
                 effective_name,
             })
+        }
+
+        fn create_or_open_with_session(
+            name: &str,
+            ring_capacity: u32,
+            log_fn: &LogCallback,
+        ) -> io::Result<(Self, NativeRingSession)> {
+            ensure_wintun_kernel_driver_installed(false)?;
+
+            if let Some(existing) = Self::open_existing(name) {
+                match NativeRingSession::start(&existing.interface_filename, ring_capacity) {
+                    Ok(session) => return Ok((existing, session)),
+                    Err(err) => {
+                        let anon =
+                            super::anonymize_instance_id(&from_wide_nul(&existing.instance_id));
+                        (log_fn)(
+                            "warn",
+                            "tun",
+                            &format!(
+                                "Не удалось запустить кольцевую сессию на существующем Wintun-адаптере {anon} ({err}); пересоздание адаптера"
+                            ),
+                        );
+                        drop(existing);
+                    }
+                }
+            }
+
+            cleanup_stale_tachyon_adapters(name, FIXED_INSTANCE_GUID_STR, log_fn);
+
+            let first_err = match Self::create_adapter_once(
+                name,
+                FIXED_INSTANCE_GUID,
+                FIXED_INSTANCE_GUID_STR,
+                true,
+                "create_fixed",
+            ) {
+                Ok(adapter) => {
+                    match NativeRingSession::start(&adapter.interface_filename, ring_capacity) {
+                        Ok(session) => return Ok((adapter, session)),
+                        Err(err) => {
+                            drop(adapter);
+                            io::Error::new(
+                                err.kind(),
+                                format!("stage=create_fixed/ring_start: {err}"),
+                            )
+                        }
+                    }
+                }
+                Err(err) => err,
+            };
+
+            (log_fn)(
+                "warn",
+                "tun",
+                &format!(
+                    "Первая попытка создания Wintun завершилась ошибкой ({first_err}); переустановка драйвера и повтор с новым GUID"
+                ),
+            );
+            let _ = ensure_wintun_kernel_driver_installed(true);
+            cleanup_stale_tachyon_adapters(name, FIXED_INSTANCE_GUID_STR, log_fn);
+
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            let (d1, d2, d3, d4, fresh_guid_str) =
+                super::build_ephemeral_wintun_guid_parts(std::process::id(), nanos);
+            let fresh_guid = Guid {
+                data1: d1,
+                data2: d2,
+                data3: d3,
+                data4: d4,
+            };
+
+            match Self::create_adapter_once(
+                name,
+                fresh_guid,
+                &fresh_guid_str,
+                false,
+                "retry_fresh_guid",
+            ) {
+                Ok(adapter) => {
+                    match NativeRingSession::start(&adapter.interface_filename, ring_capacity) {
+                        Ok(session) => Ok((adapter, session)),
+                        Err(err) => {
+                            drop(adapter);
+                            Err(io::Error::new(
+                                err.kind(),
+                                format!(
+                                    "attempt1=[{first_err}]; attempt2=[stage=retry_fresh_guid/ring_start: {err}]"
+                                ),
+                            ))
+                        }
+                    }
+                }
+                Err(second_err) => Err(io::Error::new(
+                    second_err.kind(),
+                    format!("attempt1=[{first_err}]; attempt2=[{second_err}]"),
+                )),
+            }
         }
     }
 
@@ -3256,28 +3860,13 @@ mod windows_tun {
                 }
             }
             if !self.dev_info.is_null() && self.dev_info != INVALID_HANDLE_VALUE {
-                let remove_params = SpRemoveDeviceParams {
-                    class_install_header: SpClassInstallHeader {
-                        cb_size: std::mem::size_of::<SpClassInstallHeader>() as u32,
-                        install_function: DIF_REMOVE,
-                    },
-                    scope: DI_REMOVEDEVICE_GLOBAL,
-                    hw_profile: 0,
-                };
+                remove_devnode_with_info(
+                    self.dev_info,
+                    &mut self.dev_info_data,
+                    Some(&self.instance_id),
+                    2_000,
+                );
                 unsafe {
-                    if SetupDiSetClassInstallParamsW(
-                        self.dev_info,
-                        &mut self.dev_info_data,
-                        &remove_params.class_install_header,
-                        std::mem::size_of::<SpRemoveDeviceParams>() as u32,
-                    ) != 0
-                    {
-                        SetupDiCallClassInstaller(
-                            DIF_REMOVE,
-                            self.dev_info,
-                            &mut self.dev_info_data,
-                        );
-                    }
                     SetupDiDestroyDeviceInfoList(self.dev_info);
                 }
             }
@@ -3586,6 +4175,7 @@ mod windows_tun {
             v4_addrs: &[(Ipv4Addr, u8)],
             v6_addrs: &[(Ipv6Addr, u8)],
             auto_route: bool,
+            log_fn: &LogCallback,
         ) -> io::Result<Self> {
             let mut best_if: u32 = 0;
             if auto_route {
@@ -3621,12 +4211,10 @@ mod windows_tun {
             }
 
             let res = (|| -> io::Result<Self> {
-                let adapter = NativeAdapter::create_or_open(name)?;
+                let (adapter, session_raw) =
+                    NativeAdapter::create_or_open_with_session(name, RING_CAPACITY, log_fn)?;
                 let effective_name = adapter.effective_name.clone();
-                let session = std::sync::Arc::new(NativeRingSession::start(
-                    &adapter.interface_filename,
-                    RING_CAPACITY,
-                )?);
+                let session = std::sync::Arc::new(session_raw);
 
                 let stop_event =
                     unsafe { CreateEventW(std::ptr::null_mut(), 1, 0, std::ptr::null()) };
@@ -4196,5 +4784,54 @@ mod tests {
         register_active_tun_routes("tachyon-test1".to_string(), None, false);
         clear_active_tun_routes();
         assert!(take_active_tun_routes().is_none());
+    }
+
+    #[test]
+    fn wintun_diagnostics_and_ephemeral_guid_helpers() {
+        assert_eq!(pnp_problem_name(31), "CM_PROB_FAILED_ADD");
+        assert_eq!(pnp_problem_name(28), "CM_PROB_FAILED_INSTALL");
+        assert_eq!(pnp_problem_name(0), "NONE");
+
+        let a1 = anonymize_instance_id(r"SWD\Wintun\{74616368-6473-796E-7769-6E74756E3032}");
+        let a2 = anonymize_instance_id(r"swd\wintun\{74616368-6473-796e-7769-6e74756e3032}");
+        assert_eq!(a1, a2);
+        assert!(a1.starts_with("wintun#"));
+        assert!(!a1.contains("74616368"));
+
+        let diag = format_wintun_timeout_diag(
+            "create_fixed/wait_ndis",
+            4120,
+            r"SWD\Wintun\{74616368-6473-796E-7769-6E74756E3032}",
+            Some((0x0180_0400, 31)),
+            0,
+            1,
+            false,
+        );
+        assert!(diag.contains("stage=create_fixed/wait_ndis"));
+        assert!(diag.contains("elapsed_ms=4120"));
+        assert!(diag.contains("pnp_problem=31(CM_PROB_FAILED_ADD)"));
+        assert!(diag.contains("ndis_cr=0x0"));
+        assert!(diag.contains("alias_ready=false"));
+        assert!(!diag.contains("74616368"));
+
+        let (_, _, d3, d4, g1) = build_ephemeral_wintun_guid_parts(1234, 1_700_000_000_000);
+        let (_, _, _, _, g2) = build_ephemeral_wintun_guid_parts(1234, 1_700_000_000_001);
+        assert_ne!(g1, g2);
+        assert_eq!(d3 & 0xf000, 0x4000);
+        assert_eq!(d4[0] & 0xc0, 0x80);
+        assert!(g1.starts_with('{') && g1.ends_with('}') && g1.len() == 38);
+
+        set_runtime_status(TunRuntimeStatus {
+            configured: true,
+            ready: false,
+            fallback_mode: true,
+            interface_name: "TachyonDesync".to_string(),
+            last_error: Some(diag.clone()),
+        });
+        let st = runtime_status();
+        assert!(st.configured && !st.ready && st.fallback_mode);
+        assert_eq!(st.last_error.as_deref(), Some(diag.as_str()));
+        clear_runtime_status();
+        assert!(!runtime_status().configured);
     }
 }

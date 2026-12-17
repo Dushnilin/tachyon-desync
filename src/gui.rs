@@ -1775,13 +1775,24 @@ impl TachyonGuiApp {
                             "— {}",
                             localize_active_mode(&self.snap.active_mode, is_en)
                         );
+                        let mode_color = if self.snap.tun_status.fallback_mode {
+                            SEMANTIC_WARN
+                        } else {
+                            TEXT_SECONDARY
+                        };
+                        let mode_tip = match &self.snap.tun_status.last_error {
+                            Some(err) if self.snap.tun_status.fallback_mode => {
+                                format!("{mode_full}\nTUN: {err}")
+                            }
+                            _ => mode_full.clone(),
+                        };
                         ui.add(
                             egui::Label::new(
-                                RichText::new(&mode_full).size(10.0).color(TEXT_SECONDARY),
+                                RichText::new(&mode_full).size(10.0).color(mode_color),
                             )
                             .truncate(),
                         )
-                        .on_hover_text(mode_full);
+                        .on_hover_text(mode_tip);
                     });
                 });
             });
@@ -10580,6 +10591,13 @@ const RUNTIME_REPLACEMENTS_EN: &[(&str, &str)] = &[
     ("Настройки DNS обновлены", "DNS settings updated"),
     ("Применена рекомендация DNS", "DNS recommendation applied"),
     ("Кэш DNS очищен", "DNS cache flushed"),
+    (
+        "(фоллбэк без прав админа)",
+        "(fallback: admin privileges required)",
+    ),
+    ("(фоллбэк: ошибка TUN)", "(fallback: TUN init error)"),
+    ("Системный прокси", "System Proxy"),
+    ("Локальный прокси", "Local Proxy"),
     ("«", "\""),
     ("»", "\""),
 ];

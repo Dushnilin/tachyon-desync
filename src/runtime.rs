@@ -182,6 +182,8 @@ pub struct UiSnapshot {
     pub rx_bytes: u64,
     pub config: AppStateConfig,
     pub dns_status: crate::dns_resolver::DnsRuntimeStatus,
+    #[serde(default)]
+    pub tun_status: crate::tun::TunRuntimeStatus,
     pub running_apps: Vec<RunningAppInfo>,
     pub live_flows: Vec<crate::flows::LiveFlowSnapshot>,
     pub learned_domains: Vec<LearnedDomainView>,
@@ -212,6 +214,8 @@ pub struct DiagnosticReport {
     pub network_cc: String,
     pub tun_mtu: u16,
     pub tun_ipv6: bool,
+    #[serde(default)]
+    pub tun_status: crate::tun::TunRuntimeStatus,
     pub total_ram_mb: u64,
     pub cpu_cores: usize,
     pub last_rtt_us: u64,
@@ -286,6 +290,21 @@ impl DiagnosticReport {
                 "{:<22} : CC={}, MTU={}, IPv6={}",
                 "Network Stack", self.network_cc, self.tun_mtu, self.tun_ipv6
             );
+            if self.tun_status.configured {
+                let tun_state = if self.tun_status.ready {
+                    format!("ready ({})", self.tun_status.interface_name)
+                } else if self.tun_status.fallback_mode {
+                    match &self.tun_status.last_error {
+                        Some(err) => {
+                            format!("fallback ({}): {}", self.tun_status.interface_name, err)
+                        }
+                        None => format!("fallback ({})", self.tun_status.interface_name),
+                    }
+                } else {
+                    format!("initializing ({})", self.tun_status.interface_name)
+                };
+                let _ = writeln!(out, "{:<22} : {}", "TUN Adapter", tun_state);
+            }
             let _ = writeln!(
                 out,
                 "{:<22} : {} MiB RAM, {} CPU cores, last RTT {} us",
@@ -374,6 +393,21 @@ impl DiagnosticReport {
                 "{:<22} : CC={}, MTU={}, IPv6={}",
                 "Сетевой стек", self.network_cc, self.tun_mtu, self.tun_ipv6
             );
+            if self.tun_status.configured {
+                let tun_state = if self.tun_status.ready {
+                    format!("активен ({})", self.tun_status.interface_name)
+                } else if self.tun_status.fallback_mode {
+                    match &self.tun_status.last_error {
+                        Some(err) => {
+                            format!("фоллбэк ({}): {}", self.tun_status.interface_name, err)
+                        }
+                        None => format!("фоллбэк ({})", self.tun_status.interface_name),
+                    }
+                } else {
+                    format!("инициализация ({})", self.tun_status.interface_name)
+                };
+                let _ = writeln!(out, "{:<22} : {}", "TUN-адаптер", tun_state);
+            }
             let _ = writeln!(
                 out,
                 "{:<22} : {} МиБ ОЗУ, {} ядер CPU, RTT {} мкс",
@@ -902,8 +936,11 @@ impl DesyncRuntime {
                             ),
                         );
                         let _ = set_os_system_proxy(true, port);
-                        *rt_clone.active_mode_label.write().await =
-                            format!("Системный прокси 127.0.0.1:{port} (фоллбэк без прав админа)");
+                        *rt_clone.active_mode_label.write().await = if !is_running_as_admin() {
+                            format!("Системный прокси 127.0.0.1:{port} (фоллбэк без прав админа)")
+                        } else {
+                            format!("Системный прокси 127.0.0.1:{port} (фоллбэк: ошибка TUN)")
+                        };
                     }
                 });
                 self.track_bg_task(tun_handle);
@@ -965,6 +1002,7 @@ impl DesyncRuntime {
         }
         let port = self.config.read().await.listen_port;
         let _ = set_os_system_proxy(false, port);
+        crate::tun::clear_runtime_status();
         *self.active_mode_label.write().await = "Остановлен".to_string();
         flush_persistent_cache();
         self.push_log("info", "system", "Десинхронизация остановлена");
@@ -980,6 +1018,7 @@ impl DesyncRuntime {
         self.stop_control_server_sync();
         crate::proxy::emergency_disable_system_proxy();
         crate::tun::emergency_cleanup_tun_routes();
+        crate::tun::clear_runtime_status();
         flush_persistent_cache();
     }
 
@@ -991,6 +1030,7 @@ impl DesyncRuntime {
         let is_admin = is_running_as_admin();
         let learned_domains_count = get_learned_domains_snapshot().len();
         let dns_status = crate::dns_resolver::current_dns_status();
+        let tun_status = crate::tun::runtime_status();
         let hw = crate::hardware::HardwareProfile::detect();
         let last_rtt_us = crate::hardware::last_connect_rtt_us();
         let recent_logs = self
@@ -1055,6 +1095,54 @@ impl DesyncRuntime {
             priv_ok,
             priv_msg,
         ));
+
+        // 1.1 Состояние TUN-адаптера (если режим TUN активирован)
+        if tun_status.configured {
+            let (tun_ok, tun_msg) = if tun_status.ready {
+                (
+                    true,
+                    if is_en {
+                        format!("TUN interface '{}' is active", tun_status.interface_name)
+                    } else {
+                        format!("Интерфейс TUN «{}» активен", tun_status.interface_name)
+                    },
+                )
+            } else if tun_status.fallback_mode {
+                let err_detail = tun_status.last_error.as_deref().unwrap_or("unknown error");
+                (
+                    false,
+                    if is_en {
+                        format!(
+                            "TUN '{}' fell back to proxy mode: {err_detail}",
+                            tun_status.interface_name
+                        )
+                    } else {
+                        format!(
+                            "TUN «{}» перешёл в режим прокси: {err_detail}",
+                            tun_status.interface_name
+                        )
+                    },
+                )
+            } else {
+                (
+                    true,
+                    if is_en {
+                        format!("TUN '{}' is initializing", tun_status.interface_name)
+                    } else {
+                        format!("TUN «{}» инициализируется", tun_status.interface_name)
+                    },
+                )
+            };
+            checks.push((
+                if is_en {
+                    "TUN Adapter".to_string()
+                } else {
+                    "TUN-адаптер".to_string()
+                },
+                tun_ok,
+                tun_msg,
+            ));
+        }
 
         // 2. Наличие DNS-серверов
         let (dns_ok, dns_msg) = if cfg.dns.enabled {
@@ -1229,6 +1317,7 @@ impl DesyncRuntime {
             network_cc: cfg.network.tcp_congestion.as_str().to_string(),
             tun_mtu: cfg.network.tun_mtu,
             tun_ipv6: cfg.network.tun_ipv6,
+            tun_status,
             total_ram_mb: hw.total_ram_mb,
             cpu_cores: hw.cpu_count,
             last_rtt_us,
@@ -1459,6 +1548,7 @@ impl DesyncRuntime {
             rx_bytes: self.counters.rx_bytes.load(Ordering::Relaxed),
             config,
             dns_status: crate::dns_resolver::current_dns_status(),
+            tun_status: crate::tun::runtime_status(),
             running_apps,
             live_flows: crate::flows::snapshot_flows(),
             learned_domains: get_learned_domains_snapshot(),
@@ -2363,6 +2453,13 @@ impl DesyncRuntime {
                     "ok": true,
                     "diagnostics": diag,
                     "route_dna": route_dna,
+                    "tun_status": crate::tun::runtime_status(),
+                })
+            }
+            "tun_status" => {
+                serde_json::json!({
+                    "ok": true,
+                    "tun_status": crate::tun::runtime_status(),
                 })
             }
             "notify_network_changed" => {
