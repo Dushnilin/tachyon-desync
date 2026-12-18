@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.6
+
+### Исправления и улучшения
+
+- **Автоматическая синхронизация с апстримным движком `tachyon-core v0.7.7` (`42bb3dec`)**:
+  - детекция деградации сессий anytls (#103), качество throughput (#104), active_check_interval (#862) и фиксы android ffi (v0.7.7-beta.13).
+  - починили ip из смешанных rule_set, sniff_override и перехват ebpf/tproxy/tun (v0.7.7-beta.11).
+  - версия 0.7.7-beta.8: OpenVPN push-continuation и cipher, доработка telegram-ws.
+  - версия 0.7.7-beta.6: учёт статических маршрутов через шлюз при автоопределении интерфейса (tachyon#852).
+  - версия 0.7.7-beta.5: фикс паники h3-quinn (#100) и поддержка connect-udp rfc 9298 в mixed/http (#101).
+
 ## 0.3.5
 
 ### Исправления и улучшения
