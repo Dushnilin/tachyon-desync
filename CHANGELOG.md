@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.16
+
+### Исправления и улучшения
+
+- **Автоматическая синхронизация с апстримным движком `tachyon-core v0.7.8-beta.6` (`92ae68fa`)**:
+  - версия 0.7.8-beta.4: клиентский finalmask.tcp xmc, сброс default_mode и тест hosts.
+  - версия 0.7.8-beta.3: фикс краша core-ffi, direct в client, таймаут faketls (#107) и tls 1.2 в telegram-ws (#890).
+  - версия 0.7.8-beta.2: поправили рост и бюджет окон smoltcp в wireguard/awg.
+  - xhttp: учитывать порядок alpn и откатываться с h3 на h2/h1 (#883).
+  - убрали лишние аллокации в vision/vless_enc и дублирование downcast в inbound.
+
 ## 0.3.15
 
 ### Исправления и улучшения
