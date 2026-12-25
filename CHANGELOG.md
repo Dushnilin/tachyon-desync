@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.18
+
+### Исправления и улучшения
+
+- **Автоматическая синхронизация с апстримным движком `tachyon-core v0.7.8-beta.8` (`ef7d6cd1`)**:
+  - нормализация диапазонов fragment и max_split=0 в subscription и dial.
+  - релиз v0.7.8-beta.8.
+  - синхронизировать правки и опции апстримов для v0.7.8-beta.7.
+  - версия 0.7.8-beta.4: клиентский finalmask.tcp xmc, сброс default_mode и тест hosts.
+  - версия 0.7.8-beta.3: фикс краша core-ffi, direct в client, таймаут faketls (#107) и tls 1.2 в telegram-ws (#890).
+
 ## 0.3.17
 
 ### Исправления и улучшения
