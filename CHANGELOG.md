@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.20
+
+### Исправления и улучшения
+
+- **Автоматическая синхронизация с апстримным движком `tachyon-core v0.7.8-beta.10` (`f876e8d7`)**:
+  - причесать rustfmt в файлах правок по ишью.
+  - не рвать idle h2 preconnect на стриминге и писать desync_strategy в flight.
+  - разделить кольца flight, добавить порт/протокол в anomalies и http_status в delay-batch.
+  - поправить окно минимума urltest и rustfmt.
+  - профиль edge159, cipher_order, RFC 7685 padding и utls_fallback.
+
 ## 0.3.19
 
 ### Исправления и улучшения
