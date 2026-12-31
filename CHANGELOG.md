@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.22
+
+### Исправления и улучшения
+
+- **Автоматическая синхронизация с апстримным движком `tachyon-core v0.7.8-beta.12` (`e675cbcc`)**:
+  - fix(desync,direct,urltest): защита от самоблокировки IP, выбор Edge IP, allow_local_inbound_targets и jitter.
+  - fix(urltest,anytls,route): исправить throughput-выбор AnyTLS и маршрутизацию локального MTProxy.
+  - fix(desync): track real disordered TCP segments in conntrack, harden adaptive/watchdog/resolve failover, load .bin payloads.
+  - fix(desync): keep HTTP/1.1 probe pipeline batch at 12 to avoid edge server RST.
+  - fix(desync): adapt past stale verified strategies, fix small-reply probe, skip unusable ipv6, fast-fail tls-blackholed ips.
+
 ## 0.3.21
 
 ### Исправления и улучшения
