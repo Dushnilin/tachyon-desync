@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.24
+
+### Исправления и улучшения
+
+- **Автоматическая синхронизация с апстримным движком `tachyon-core v0.7.8-rc.2` (`4a7da20b`)**:
+  - fix(fptn): restore censorship_zone_servers/ip/default-port/dedup and obfs/sni_reality aliases, bump 0.7.8-rc.2 (#20).
+  - fix(tcp,xhttp,memory): release stalled relays, wake XHTTP reads on upload failure, live H2/gRPC counters, bump 0.7.8-rc.1 (#19).
+  - fix(desync,direct,urltest): защита от самоблокировки IP, выбор Edge IP, allow_local_inbound_targets и jitter.
+  - fix(urltest,anytls,route): исправить throughput-выбор AnyTLS и маршрутизацию локального MTProxy.
+  - fix(desync): track real disordered TCP segments in conntrack, harden adaptive/watchdog/resolve failover, load .bin payloads.
+
 ## 0.3.23
 
 ### Исправления и улучшения
