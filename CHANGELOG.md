@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.26
+
+### Исправления и улучшения
+
+- **Автоматическая синхронизация с апстримным движком `tachyon-core v0.7.8` (`9d2e69e0`)**:
+  - fix(anytls,xhttp_h3,clash_api,tls): устранить андерфлоу guard на пробах (#114).
+  - feat(xhttp,h2,tproxy): align XHTTP HTTP/2 profile with Chrome 159 and enable TCP_QUICKACK on TPROXY.
+  - fix(fptn): restore censorship_zone_servers/ip/default-port/dedup and obfs/sni_reality aliases, bump 0.7.8-rc.2 (#20).
+  - fix(tcp,xhttp,memory): release stalled relays, wake XHTTP reads on upload failure, live H2/gRPC counters, bump 0.7.8-rc.1 (#19).
+  - fix(desync,direct,urltest): защита от самоблокировки IP, выбор Edge IP, allow_local_inbound_targets и jitter.
+
 ## 0.3.25
 
 ### Исправления и улучшения
